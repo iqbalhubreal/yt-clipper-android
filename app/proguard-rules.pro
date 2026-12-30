@@ -12,3 +12,7 @@
 # Chaquopy (embedded Python) calls into these by reflection.
 -keep class com.chaquo.python.** { *; }
 -dontwarn com.chaquo.python.**
+
+# FFmpegKit and smart-exception are called from Python via Chaquopy reflection.
+-keep class com.arthenica.** { *; }
+-dontwarn com.arthenica.**

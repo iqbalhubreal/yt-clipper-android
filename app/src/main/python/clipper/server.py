@@ -17,6 +17,7 @@ Use only videos you own or are authorized to download and edit.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -29,7 +30,7 @@ import time
 import uuid
 import zipfile
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from flask import Response, Flask, jsonify, make_response, request, send_from_directory
 
@@ -605,6 +606,45 @@ def _count_bytes(job: dict, n: int) -> None:
     _set(job, percent=pct, message=f"Downloading clip {idx} of {total}: {amount}")
 
 
+def _is_hls(url: str) -> bool:
+    return urlparse(url).path.lower().endswith(".m3u8")
+
+
+def _local_url(port: int, url: str, headers: dict, job: dict | None, default_ext: str = "") -> str:
+    """Register an upstream URL and return its loopback address.
+
+    FFmpeg's HLS reader rejects names without a familiar extension, so the address keeps one.
+    """
+    ext = os.path.splitext(urlparse(url).path)[1].lower()
+    if ext not in (".m3u8", ".ts", ".mp4", ".m4s", ".m4a", ".m4v", ".aac", ".webm", ".vtt", ".key"):
+        ext = default_ext
+    # Same URL, same token: re-reading a long playlist does not grow the table.
+    token = hashlib.sha256(url.encode("utf-8")).hexdigest()[:32] + ext
+    _PROXY["routes"][token] = (url, headers, job)
+    return f"http://127.0.0.1:{port}/{token}"
+
+
+def _rewrite_playlist(text: str, base: str, port: int, headers: dict, job: dict | None) -> str:
+    """Point every link in an HLS playlist back at the loopback, so FFmpeg never sees https."""
+    master = "#EXT-X-STREAM-INF" in text
+
+    def local(link: str, default_ext: str) -> str:
+        return _local_url(port, urljoin(base, link), headers, job, default_ext)
+
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#"):     # init segments, keys, alternate audio: URI="..."
+            def attr(m, tag=line.split(":", 1)[0]):
+                ext = {"#EXT-X-KEY": ".key", "#EXT-X-MAP": ".mp4"}.get(tag, ".m3u8")
+                return f'URI="{local(m.group(1), ext)}"'
+            line = re.sub(r'URI="([^"]*)"', attr, line)
+        elif line:
+            line = local(line, ".m3u8" if master else ".ts")
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
 def _start_proxy() -> int:
     import http.server
     import socketserver
@@ -633,7 +673,8 @@ def _start_proxy() -> int:
                     return
                 upstream, headers, pjob = route
                 h = dict(headers)
-                if self.headers.get("Range"):
+                playlist = self.path.endswith(".m3u8")
+                if self.headers.get("Range") and not playlist:     # a playlist is always fetched whole
                     h["Range"] = self.headers["Range"]
                 req = urllib.request.Request(upstream, headers=h, method="GET")
                 try:
@@ -649,6 +690,23 @@ def _start_proxy() -> int:
                     self.end_headers()
                     return
                 with resp:
+                    if playlist:
+                        try:
+                            body = _rewrite_playlist(resp.read().decode("utf-8", "replace"), resp.geturl(),
+                                                     self.server.server_address[1], headers, pjob).encode("utf-8")
+                        except Exception:
+                            self.send_error(502)
+                            return
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        if not head:
+                            try:
+                                self.wfile.write(body)
+                            except OSError:
+                                pass
+                        return
                     self.send_response(resp.status)
                     for k in ("Content-Type", "Content-Length", "Content-Range"):
                         if resp.headers.get(k):
@@ -687,14 +745,12 @@ def _proxify(src: dict, job: dict | None = None) -> dict:
     port = _start_proxy()
 
     def wrap(url, header_text):
-        token = uuid.uuid4().hex
         hdrs = {}
         for line in (header_text or "").split("\r\n"):
             if ": " in line:
                 k, v = line.split(": ", 1)
                 hdrs[k] = v
-        _PROXY["routes"][token] = (url, hdrs, job)
-        return f"http://127.0.0.1:{port}/{token}"
+        return _local_url(port, url, hdrs, job, ".m3u8" if _is_hls(url) else "")
 
     out = dict(src)
     out["video"] = wrap(src["video"], src.get("vheaders"))
