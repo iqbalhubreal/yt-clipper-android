@@ -472,9 +472,12 @@ def _ytdlp_extra_opts(workdir: Path) -> dict:
 
 
 def _audio_fmt(height: int) -> str:
-    """At 144p/240p the audio would outweigh the picture, so take the small track."""
-    small = "wa[ext=m4a]/" if height <= 240 else ""
-    return small + "ba[ext=m4a]/ba/bestaudio"
+    """Original-language audio first, never an auto-dub. At 144p/240p take its smallest track."""
+    pick = "wa" if height <= 240 else "ba"
+    original = "[language_preference>=10]"
+    default = "[language_preference>=5]"         # YouTube's default track, if none is marked original
+    return (f"{pick}[ext=m4a]{original}/{pick}{original}/{pick}[ext=m4a]{default}/{pick}{default}/"
+            f"{pick}[ext=m4a]/ba/bestaudio")
 
 
 def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_mode: bool = False, remote: bool = False, format_id: str | None = None) -> dict:
@@ -1188,6 +1191,11 @@ def _probe(url: str, clips: list[dict]) -> dict:
         if not f.get("url"):
             return False
         return True
+
+    # Videos with dubs list each language separately: keep only the original sound.
+    top = max((f.get("language_preference") or -1 for f in fmts if (f.get("acodec") or "none") != "none"), default=-1)
+    fmts = [f for f in fmts
+            if (f.get("acodec") or "none") == "none" or (f.get("language_preference") or -1) == top]
 
     videos = [
         f for f in fmts
