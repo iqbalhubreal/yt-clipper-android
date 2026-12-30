@@ -3,7 +3,10 @@ package com.iqbalhub.serverkit
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -44,6 +47,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -79,9 +83,41 @@ class MainActivity : AppCompatActivity() {
     private val notificationLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* optional */ }
 
+    /** Downloads started from this screen: DownloadManager id to (link, file name). */
+    private val pendingDownloads = HashMap<Long, Pair<String, String>>()
+
+    private val downloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            val (url, fileName) = pendingDownloads.remove(id) ?: return
+            // Ask DownloadManager how it ended; a cancelled download has no row at all.
+            val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val ok = dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                c.moveToFirst() &&
+                    c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
+            } ?: false
+            showDownloadState(url, if (ok) "done" else "failed")
+            val text = if (ok) "Downloaded $fileName" else "Download failed: $fileName"
+            Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Lets the page update the button that was tapped. */
+    private fun showDownloadState(url: String, state: String) {
+        webView.evaluateJavascript(
+            "window.onDownloadState && window.onDownloadState(${JSONObject.quote(url)}, '$state')", null
+        )
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Exported: the "download complete" message comes from the system's download app.
+        ContextCompat.registerReceiver(
+            this, downloadReceiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+            ContextCompat.RECEIVER_EXPORTED
+        )
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = BAR_COLOR
@@ -447,7 +483,8 @@ class MainActivity : AppCompatActivity() {
                 CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
             }
             val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(req)
+            pendingDownloads[dm.enqueue(req)] = url to fileName
+            showDownloadState(url, "started")
             Toast.makeText(this, "Downloading $fileName…", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -473,6 +510,7 @@ class MainActivity : AppCompatActivity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        unregisterReceiver(downloadReceiver)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         scope.cancel()

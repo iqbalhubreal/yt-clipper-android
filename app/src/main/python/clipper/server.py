@@ -96,6 +96,11 @@ CODECS = {
 # previous keyframe). Only audio is made AAC so the MP4 plays everywhere.
 CODECS["none"] = {"label": "No compression (stream copy)", "candidates": [("copy", [])], "scale": 1.0}
 
+try:
+    from . import transcript
+except ImportError:      # server.py run directly on desktop
+    import transcript
+
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 2_000_000   # cookies.txt uploads; /clip bodies are tiny
 
@@ -471,13 +476,18 @@ def _ytdlp_extra_opts(workdir: Path) -> dict:
     return extra_opts
 
 
-def _audio_fmt(height: int) -> str:
-    """At 144p/240p the audio would outweigh the picture, so take the small track."""
-    small = "wa[ext=m4a]/" if height <= 240 else ""
-    return small + "ba[ext=m4a]/ba/bestaudio"
+def _audio_fmt(height: int, lang: str | None = None) -> str:
+    """The chosen language, else the original (never an unasked auto-dub). Smallest track at 144p/240p."""
+    pick = "wa" if height <= 240 else "ba"
+    if lang:      # no fallback to another language; "w" covers dubs that only come with a picture
+        return f"{pick}[language={lang}][ext=m4a]/{pick}[language={lang}]/w[language={lang}]"
+    original = "[language_preference>=10]"
+    default = "[language_preference>=5]"         # YouTube's default track, if none is marked original
+    return (f"{pick}[ext=m4a]{original}/{pick}{original}/{pick}[ext=m4a]{default}/{pick}{default}/"
+            f"{pick}[ext=m4a]/ba/bestaudio")
 
 
-def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_mode: bool = False, remote: bool = False, format_id: str | None = None) -> dict:
+def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_mode: bool = False, remote: bool = False, format_id: str | None = None, audio_lang: str | None = None) -> dict:
     """Download the video (and a separate audio stream when needed) with yt-dlp, in-process.
 
     Streams are fetched separately and never merged by yt-dlp, because merging needs an ffmpeg
@@ -562,8 +572,8 @@ def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_
         try:
             info = resolve(video_fmt)
             ainfo = None
-            if (info.get("acodec") or "none") == "none":
-                ainfo = resolve(_audio_fmt(h))
+            if (info.get("acodec") or "none") == "none" or (audio_lang and info.get("language") != audio_lang):
+                ainfo = resolve(_audio_fmt(h, audio_lang))
         except yt_dlp.utils.DownloadError as exc:
             raise RuntimeError("Could not look up the video.\n\n" + explain_error(str(exc)))
         def hdrs(inf: dict) -> str:
@@ -580,12 +590,12 @@ def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_
     except yt_dlp.utils.DownloadError as exc:
         raise RuntimeError("Could not download the video.\n\n" + explain_error(str(exc)))
 
-    has_audio = (info.get("acodec") or "none") != "none"
+    has_audio = (info.get("acodec") or "none") != "none" and (not audio_lang or info.get("language") == audio_lang)
     apath = None
     if not has_audio:
         _set(job, stage="audio", message="Downloading audio…")
         try:
-            _, apath = fetch(_audio_fmt(h), "audio")
+            _, apath = fetch(_audio_fmt(h, audio_lang), "audio")
         except yt_dlp.utils.DownloadError as exc:
             raise RuntimeError("Could not download the audio.\n\n" + explain_error(str(exc)))
     return {"video": vpath, "audio": apath, "height": int(info.get("height") or h),
@@ -894,7 +904,7 @@ def _encode_clip_with(src: dict, clip: dict, codec: str, encoders: list, out: Pa
     raise RuntimeError("Encoding failed with every available encoder.\n\n" + "\n\n".join(errors))
 
 
-def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, partial: bool = False, format_id: str | None = None, download_only: bool = False) -> None:
+def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, partial: bool = False, format_id: str | None = None, download_only: bool = False, audio_lang: str | None = None) -> None:
     workdir: Path = job["workdir"]
     locked = False
     try:
@@ -905,7 +915,7 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
         _set(job, state="running", message="Starting…", percent=2)
         if download_only:
             _set(job, message="Downloading full video…", percent=5)
-            src = _download_sources(url, workdir, height, job, copy_mode=False, format_id=format_id)
+            src = _download_sources(url, workdir, height, job, copy_mode=False, format_id=format_id, audio_lang=audio_lang)
             _check_cancel(job)
             _set(job, message="Saving MP4…", percent=82)
             safe_title = _safe_filename(src.get("title") or "video", "video")
@@ -998,7 +1008,7 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
             # Fetch only the requested time ranges. One more try with fresh links if it fails.
             for attempt in (1, 2):
                 try:
-                    rsrc = _download_sources(url, workdir, height, job, copy_mode, remote=True, format_id=format_id)
+                    rsrc = _download_sources(url, workdir, height, job, copy_mode, remote=True, format_id=format_id, audio_lang=audio_lang)
                     outputs = encode_all(_proxify(rsrc, job))
                     break
                 except (Cancelled, ValueError):
@@ -1012,7 +1022,7 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
         else:
             job["full"] = True
             _set(job, message="Downloading the full video…", percent=5)
-            src = _download_sources(url, workdir, height, job, copy_mode, format_id=format_id)
+            src = _download_sources(url, workdir, height, job, copy_mode, format_id=format_id, audio_lang=audio_lang)
             _check_cancel(job)
             outputs = encode_all(src)
             for p in (src["video"], src["audio"]):
@@ -1189,6 +1199,17 @@ def _probe(url: str, clips: list[dict]) -> dict:
             return False
         return True
 
+    languages: dict[str, bool] = {}                  # code -> is the original
+    for f in fmts:
+        code = f.get("language")
+        if code and (f.get("acodec") or "none") != "none" and (f.get("language_preference") or -1) > -10:
+            languages[code] = languages.get(code, False) or (f.get("language_preference") or -1) >= 10
+
+    # Videos with dubs list each language separately: keep only the original sound.
+    top = max((f.get("language_preference") or -1 for f in fmts if (f.get("acodec") or "none") != "none"), default=-1)
+    fmts = [f for f in fmts
+            if (f.get("acodec") or "none") == "none" or (f.get("language_preference") or -1) == top]
+
     videos = [
         f for f in fmts
         if usable_stream(f)
@@ -1256,7 +1277,8 @@ def _probe(url: str, clips: list[dict]) -> dict:
         })
     if not options:
         raise RuntimeError("No video formats were found for this URL.")
-    return {"title": info.get("title") or "", "duration": duration, "options": options}
+    return {"title": info.get("title") or "", "duration": duration, "options": options,
+            "languages": [{"code": c, "original": o} for c, o in sorted(languages.items(), key=lambda x: (not x[1], x[0]))]}
 
 
 @app.post("/probe")
@@ -1333,7 +1355,9 @@ def clip():
         JOBS[job_id] = job
     raw_fmt_id = str(data.get("format_id") or "").strip()
     format_id = raw_fmt_id if re.fullmatch(r"[A-Za-z0-9._-]+", raw_fmt_id) else None
-    threading.Thread(target=_run_job, args=(job, url, clips, codec, height, bool(data.get("partial", True)), format_id, download_only), daemon=True, name="clip-job").start()
+    raw_lang = str(data.get("audio_lang") or "").strip()
+    audio_lang = raw_lang if re.fullmatch(r"[A-Za-z0-9-]{2,20}", raw_lang) else None
+    threading.Thread(target=_run_job, args=(job, url, clips, codec, height, bool(data.get("partial", True)), format_id, download_only, audio_lang), daemon=True, name="clip-job").start()
     response = jsonify(job=job_id)
     response.status_code = 202
     return response
@@ -1436,6 +1460,146 @@ def result_clip(job_id: str, index: int):
     if not path.is_file():
         return error_response("That clip was removed. Please run the job again.", 410)
     return _file_response(path, "video/mp4", f["name"])
+
+
+# --------------------------------------------------------------------------- transcripts
+
+TRANSCRIPT_DIR = DATA_DIR / "transcripts"
+_TRANSCRIPTS: dict[str, dict] = {}       # token -> looked-up video, so each format does not look it up again
+
+
+def _purge_transcripts() -> None:
+    TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+    for folder in TRANSCRIPT_DIR.iterdir():
+        try:
+            if time.time() - folder.stat().st_mtime > JOB_TTL_SECONDS:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            pass
+
+
+@app.post("/transcript/tracks")
+def transcript_tracks():
+    data = request.get_json(silent=True) or {}
+    try:
+        url = validate_youtube_url(data.get("url", ""))
+        import yt_dlp
+        with tempfile.TemporaryDirectory() as tmp:
+            opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 30, "retries": 3,
+                    "cachedir": False, "skip_download": True, "ignore_no_formats_error": True,
+                    **_ytdlp_extra_opts(Path(tmp))}
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+        tracks = transcript.list_tracks(info or {})
+        if not tracks:
+            return error_response("YouTube did not return a transcript for this video. Refresh and retry; "
+                                  "some videos have no captions.", 404)
+    except ValueError as exc:
+        return error_response(str(exc), 400)
+    except Exception as exc:
+        return error_response(explain_error(str(exc)), 500)
+    while len(_TRANSCRIPTS) >= 5:
+        _TRANSCRIPTS.pop(next(iter(_TRANSCRIPTS)))
+    token = uuid.uuid4().hex
+    _TRANSCRIPTS[token] = {"url": url, "title": info.get("title") or "Transcript", "tracks": tracks, "cues": {}}
+    return jsonify(token=token, title=_TRANSCRIPTS[token]["title"], tracks=[t["label"] for t in tracks])
+
+
+def _fetch_captions(url: str) -> str:
+    import yt_dlp
+    with tempfile.TemporaryDirectory() as tmp:
+        opts = {"quiet": True, "no_warnings": True, "socket_timeout": 30, **_ytdlp_extra_opts(Path(tmp))}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.urlopen(url).read().decode("utf-8")
+
+
+def _write_clip_transcripts(folder: Path, fmt: str, title: str, cues: list, code: str,
+                            clips: list[dict]) -> tuple[str, list[int]]:
+    """One file per clip (zipped when there are several). Returns the name and the clips without speech."""
+    made: list[str] = []
+    silent: list[int] = []
+    for index, clip in enumerate(clips, 1):
+        part = transcript.for_clip(cues, clip["start_sec"], clip["end_sec"])
+        if not part:
+            silent.append(index)
+            continue
+        if fmt == "srt":
+            part = transcript.rebase(part, clip["start_sec"])
+        # Same names as the video files, so players pair each subtitle with its clip.
+        label = _safe_filename(clip["label"], f"clip_{index:02d}")
+        name = f"clip.{fmt}" if len(clips) == 1 else f"{index:02d}_{label}.{fmt}"
+        transcript.write(folder / name, fmt, f"{title} ({clip['start']} - {clip['end']})", part, code)
+        made.append(name)
+    if not made:
+        raise ValueError("No speech was found during your clip times.")
+    if len(clips) == 1:
+        return made[0], silent
+    archive_name = f"clip_transcripts_{fmt}.zip"
+    with zipfile.ZipFile(folder / archive_name, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in made:
+            archive.write(folder / name, name)
+            (folder / name).unlink()
+    return archive_name, silent
+
+
+@app.post("/transcript/make")
+def transcript_make():
+    data = request.get_json(silent=True) or {}
+    video = _TRANSCRIPTS.get(str(data.get("token")))
+    fmt = str(data.get("format") or "")
+    index = data.get("track")
+    if not video:
+        return error_response("Tap Get transcript again.", 404)
+    if fmt not in transcript.FORMATS or not isinstance(index, int) or not 0 <= index < len(video["tracks"]):
+        return error_response("Choose a language and a format.")
+    clips = None
+    if data.get("scope") == "clips":
+        text = str(data.get("clips_text") or "")
+        if not text.strip():
+            return error_response("Enter your clip times in the Clip timestamps box first.")
+        try:
+            clips = parse_clip_lines(text)
+        except ValueError as exc:
+            return error_response(str(exc))
+    track = video["tracks"][index]
+    _purge_transcripts()
+    folder = TRANSCRIPT_DIR / uuid.uuid4().hex
+    silent: list[int] = []
+    try:
+        cues = video["cues"].get(index) or transcript.parse_json3(_fetch_captions(track["url"]))
+        if not cues:
+            return error_response("That transcript came back empty. Refresh and retry.", 502)
+        video["cues"][index] = cues
+        folder.mkdir(parents=True)
+        if clips:
+            name, silent = _write_clip_transcripts(folder, fmt, video["title"], cues, track["code"], clips)
+        else:
+            name = f"{_safe_filename(video['title'], 'transcript')}_{_safe_filename(track['code'], 'text')}.{fmt}"
+            transcript.write(folder / name, fmt, video["title"], cues, track["code"])
+    except ValueError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(exc, json.JSONDecodeError):
+            return error_response("That transcript could not be read. Refresh and retry.", 502)
+        return error_response(str(exc))
+    except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        print("Transcript error:", _clean_err(repr(exc))[:600], file=sys.stderr)
+        return error_response(explain_error(str(exc)), 500)
+    note = f"No speech in clip {', '.join(map(str, silent))}, so it has no file." if silent else ""
+    return jsonify(url=f"/transcript/file/{folder.name}/{name}", filename=name, size=(folder / name).stat().st_size,
+                   note=note)
+
+
+@app.get("/transcript/file/<file_id>/<name>")
+def transcript_file(file_id: str, name: str):
+    _purge_transcripts()
+    path = TRANSCRIPT_DIR / file_id / name
+    if not re.fullmatch(r"[0-9a-f]{32}", file_id) or name in (".", "..") or not path.is_file():
+        return error_response("This file has expired. Make it again.", 404)
+    return _file_response(path, transcript.FORMATS.get(path.suffix[1:], "application/zip"), name)
+
+
+_purge_transcripts()
 
 
 if __name__ == "__main__":
