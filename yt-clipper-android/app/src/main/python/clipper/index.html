@@ -1,0 +1,1156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0e14">
+  <title>YT Clipper</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --bg-glow-1: rgba(99, 102, 241, 0.16);
+      --bg-glow-2: rgba(56, 189, 248, 0.10);
+      --surface: rgba(20, 24, 34, 0.86);
+      --surface-solid: #141822;
+      --surface-2: #0f131b;
+      --surface-hover: #191f2d;
+      --line: rgba(148, 163, 184, 0.14);
+      --line-strong: rgba(148, 163, 184, 0.24);
+      --text: #f3f6fb;
+      --muted: #9aa6b8;
+      --subtle: #6f7c91;
+      --accent: #7aa2ff;
+      --accent-2: #9b87ff;
+      --accent-soft: rgba(122, 162, 255, 0.14);
+      --green: #34d399;
+      --green-bg: rgba(52, 211, 153, 0.14);
+      --green-line: rgba(52, 211, 153, 0.32);
+      --red: #fca5a5;
+      --red-bg: rgba(248, 113, 113, 0.12);
+      --red-line: rgba(248, 113, 113, 0.30);
+      --amber: #fcd34d;
+      --radius: 20px;
+      --radius-md: 14px;
+      --radius-sm: 10px;
+      --shadow: 0 20px 60px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(640px 420px at 12% -6%, var(--bg-glow-1), transparent 70%),
+        radial-gradient(560px 380px at 92% 4%, var(--bg-glow-2), transparent 72%),
+        var(--bg);
+      color: var(--text);
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Inter, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    main {
+      width: min(100% - 28px, 680px);
+      margin: 0 auto;
+      padding: 28px 0 48px;
+    }
+
+    /* Header */
+    .hero {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+    }
+    .logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, rgba(122, 162, 255, 0.24), rgba(155, 135, 255, 0.22));
+      border: 1px solid rgba(122, 162, 255, 0.30);
+      color: #c8d8ff;
+      flex-shrink: 0;
+      box-shadow: 0 8px 24px rgba(99, 102, 241, 0.20);
+    }
+    h1 {
+      font-size: clamp(22px, 5.5vw, 29px);
+      line-height: 1.12;
+      margin: 0;
+      letter-spacing: -0.03em;
+      font-weight: 760;
+    }
+    .subtitle {
+      margin: 3px 0 0;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+    .codec-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: #d7e3ff;
+      background: rgba(122, 162, 255, 0.12);
+      border: 1px solid rgba(122, 162, 255, 0.28);
+      white-space: nowrap;
+      flex-shrink: 0;
+      margin-top: 4px;
+    }
+    .codec-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    /* Card */
+    .panel {
+      background: var(--surface);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 22px;
+      box-shadow: var(--shadow);
+    }
+    .panel + .panel {
+      margin-top: 14px;
+      padding: 16px 20px;
+    }
+
+    /* Form */
+    .field { margin-bottom: 18px; }
+    .field:last-child { margin-bottom: 0; }
+    label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 650;
+      font-size: 13.5px;
+      color: #e4eaf3;
+      margin: 0 0 8px;
+    }
+    .label-meta {
+      font-weight: 500;
+      font-size: 12px;
+      color: var(--subtle);
+    }
+
+    input[type="url"], select, textarea {
+      width: 100%;
+      min-width: 0;
+      background: var(--surface-2);
+      border: 1px solid var(--line-strong);
+      color: var(--text);
+      border-radius: var(--radius-md);
+      padding: 13px 14px;
+      font: inherit;
+      outline: none;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+    textarea {
+      min-height: 132px;
+      resize: vertical;
+      line-height: 1.6;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 14px;
+    }
+    input[type="url"]::placeholder,
+    textarea::placeholder {
+      color: #5b677a;
+    }
+    input[type="url"]:focus, select:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 4px rgba(122, 162, 255, 0.16);
+      background: #0d1118;
+    }
+    input[type="file"] {
+      width: 100%;
+      color: var(--muted);
+      font-size: 13px;
+      padding: 10px 12px;
+      background: var(--surface-2);
+      border: 1px dashed var(--line-strong);
+      border-radius: var(--radius-md);
+    }
+
+    .hint {
+      color: var(--muted);
+      font-size: 12.5px;
+      margin: 7px 0 0;
+      line-height: 1.45;
+    }
+    .hint strong { color: #dce4f0; font-weight: 620; }
+
+    /* Segmented Method Toggle */
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      border-radius: var(--radius-md);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+    }
+    .seg-btn {
+      margin: 0;
+      padding: 10px 8px;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--muted);
+      font: 620 12.5px/1.2 system-ui, -apple-system, sans-serif;
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active {
+      background: linear-gradient(180deg, #222b3d, #1b2232);
+      color: #f4f7fc;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 4px 12px rgba(0, 0, 0, 0.25);
+    }
+
+    /* Quality selector cards */
+    .quality-wrap[hidden] { display: none; }
+    .quality {
+      display: grid;
+      gap: 9px;
+    }
+    .q {
+      position: relative;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-md);
+      padding: 13px 14px;
+      cursor: pointer;
+      background: var(--surface-2);
+      transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
+    }
+    .q:hover {
+      background: var(--surface-hover);
+      border-color: rgba(148, 163, 184, 0.36);
+    }
+    .q.sel {
+      border-color: var(--accent);
+      background: linear-gradient(180deg, rgba(122, 162, 255, 0.11), rgba(122, 162, 255, 0.04));
+      box-shadow: 0 0 0 3px rgba(122, 162, 255, 0.14);
+    }
+    .q input[type="radio"] {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2px solid #526078;
+      margin: 2px 0 0;
+      flex-shrink: 0;
+      position: relative;
+      transition: border-color 0.15s ease;
+      background: transparent;
+      padding: 0;
+    }
+    .q.sel input[type="radio"] {
+      border-color: var(--accent);
+    }
+    .q.sel input[type="radio"]::after {
+      content: "";
+      position: absolute;
+      inset: 3px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    .q-body { flex: 1; min-width: 0; }
+    .q-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .q-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text);
+    }
+    .q-size {
+      font-weight: 650;
+      font-size: 13.5px;
+      color: #d7e3ff;
+      white-space: nowrap;
+    }
+    .q-size.approx { color: var(--muted); }
+    .badges {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-size: 10.5px;
+      font-weight: 750;
+      letter-spacing: 0.04em;
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--line-strong);
+      color: #cbd5e1;
+      background: rgba(148, 163, 184, 0.09);
+      text-transform: uppercase;
+    }
+    .badge.hd { color: #93c5fd; border-color: rgba(147, 197, 253, 0.30); background: rgba(59, 130, 246, 0.12); }
+    .badge.uhd { color: #d8b4fe; border-color: rgba(216, 180, 254, 0.30); background: rgba(168, 85, 247, 0.13); }
+    .badge.vert { color: #fcd34d; border-color: rgba(252, 211, 77, 0.28); background: rgba(245, 158, 11, 0.11); }
+    .q-clips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 7px;
+    }
+    .clip-chip {
+      font-size: 12px;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 2px 8px;
+    }
+    .video-title-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 12px;
+      margin-bottom: 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid var(--line);
+      font-size: 13px;
+      color: #d6deeb;
+    }
+    .video-title-bar span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Buttons */
+    .btn {
+      width: 100%;
+      border: 0;
+      border-radius: var(--radius-md);
+      padding: 14px 18px;
+      font: 700 15px/1.2 system-ui, -apple-system, sans-serif;
+      cursor: pointer;
+      margin-top: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 0.1s ease, filter 0.15s ease, opacity 0.15s ease;
+    }
+    .btn:active:not(:disabled) { transform: scale(0.99); }
+    .btn:disabled { opacity: 0.55; cursor: wait; }
+    .btn-primary {
+      background: linear-gradient(135deg, #88b0ff 0%, #9b87ff 100%);
+      color: #0b1020;
+      box-shadow: 0 10px 26px rgba(122, 162, 255, 0.24), 0 1px 0 rgba(255, 255, 255, 0.4) inset;
+    }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--muted);
+      border: 1px solid var(--line-strong);
+      font-weight: 600;
+    }
+    .btn-secondary:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.07); }
+    .btn-warn {
+      background: rgba(251, 191, 36, 0.16);
+      color: #fde68a;
+      border: 1px solid rgba(251, 191, 36, 0.35);
+    }
+
+    a.dl {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-align: center;
+      text-decoration: none;
+      margin-top: 12px;
+      border-radius: var(--radius-md);
+      background: linear-gradient(135deg, #34d399, #10b981);
+      color: #042217;
+      padding: 14px 18px;
+      font: 750 15px/1.2 system-ui, -apple-system, sans-serif;
+      box-shadow: 0 10px 24px rgba(16, 185, 129, 0.24);
+      transition: filter 0.15s ease, transform 0.1s ease;
+    }
+    a.dl:hover { filter: brightness(1.06); }
+    a.dl.sub {
+      background: var(--green-bg);
+      color: #a7f3d0;
+      border: 1px solid var(--green-line);
+      box-shadow: none;
+      font-weight: 650;
+      font-size: 13.5px;
+      padding: 11px 14px;
+      margin-top: 6px;
+    }
+
+    [hidden] { display: none !important; }
+
+    /* Progress bar */
+    .progress-wrap { margin-top: 16px; }
+    .bar {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      overflow: hidden;
+    }
+    .bar i {
+      display: block;
+      height: 100%;
+      width: 0;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #638cff, #9b87ff, #38bdf8);
+      background-size: 200% 100%;
+      animation: shimmer 2.2s linear infinite;
+      transition: width 0.35s ease;
+    }
+    @keyframes shimmer {
+      0% { background-position: 0% 50%; }
+      100% { background-position: 200% 50%; }
+    }
+    .barlabel {
+      display: flex;
+      justify-content: space-between;
+      color: var(--muted);
+      font-size: 12.5px;
+      margin-top: 7px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Status */
+    .status {
+      display: none;
+      margin-top: 14px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.03);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 13.5px;
+      line-height: 1.5;
+    }
+    .status.show { display: block; }
+    .status.error { border-color: var(--red-line); background: var(--red-bg); color: var(--red); }
+    .status.ok { border-color: var(--green-line); background: var(--green-bg); color: #a7f3d0; }
+
+    /* Accordions */
+    details summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-weight: 640;
+      font-size: 14px;
+      color: #dce4f0;
+      user-select: none;
+    }
+    details summary::-webkit-details-marker { display: none; }
+    .summary-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .chev {
+      transition: transform 0.18s ease;
+      color: var(--subtle);
+    }
+    details[open] .chev { transform: rotate(180deg); }
+    .details-body { margin-top: 14px; }
+
+    .foot {
+      color: var(--subtle);
+      font-size: 12px;
+      margin: 18px 4px 0;
+      line-height: 1.5;
+      text-align: center;
+    }
+
+    @media (max-width: 520px) {
+      main { width: min(100% - 20px, 680px); padding-top: 20px; }
+      .panel { padding: 17px; border-radius: 18px; }
+      .hero { flex-direction: column; align-items: flex-start; gap: 10px; }
+      .codec-pill { margin-top: 0; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header class="hero">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="6" cy="6" r="3"></circle>
+          <circle cx="6" cy="18" r="3"></circle>
+          <line x1="20" y1="4" x2="8.12" y2="15.88"></line>
+          <line x1="14.47" y1="14.48" x2="20" y2="20"></line>
+          <line x1="8.12" y1="8.12" x2="12" y2="12"></line>
+        </svg>
+      </div>
+      <div>
+        <h1>YT Clipper</h1>
+        <p class="subtitle">Download &amp; clip YouTube videos on your device</p>
+      </div>
+    </div>
+    <div class="codec-pill" title="Encodes clips as H.265 / HEVC (automatically falls back to H.264 if unavailable)">
+      <span class="codec-dot"></span>
+      H.265 · HEVC
+    </div>
+  </header>
+
+  <section class="panel">
+    <form id="clipForm">
+      <div class="field">
+        <label for="url">
+          <span>YouTube URL</span>
+          <span class="label-meta">youtube.com / youtu.be</span>
+        </label>
+        <input id="url" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=..." required autocomplete="off">
+      </div>
+
+      <div class="field" id="clipsField">
+        <label for="clips">
+          <span>Clip timestamps</span>
+          <span class="label-meta">One per line</span>
+        </label>
+        <textarea id="clips" spellcheck="false" placeholder="23:38 - 24:45&#10;1:02:10 - 1:03:00" required></textarea>
+        <p class="hint">Format: <strong>start - end</strong> (MM:SS or HH:MM:SS). Multiple clips bundle into a ZIP.</p>
+      </div>
+
+      <div class="field">
+        <label>
+          <span>Download method</span>
+        </label>
+        <div class="segmented" role="group" aria-label="Download method">
+          <button type="button" class="seg-btn active" data-mode="partial">Cut, then download</button>
+          <button type="button" class="seg-btn" data-mode="full">Download, then cut</button>
+          <button type="button" class="seg-btn" data-mode="download_only">Download full</button>
+        </div>
+        <p class="hint" id="modeHint"></p>
+      </div>
+
+      <div id="qualityWrap" class="field quality-wrap" hidden>
+        <label>
+          <span>Resolution</span>
+          <span class="label-meta" id="videoDuration"></span>
+        </label>
+        <div id="videoTitleBar" class="video-title-bar" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:#7aa2ff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+          <span id="videoTitleText"></span>
+        </div>
+        <div id="quality" class="quality" role="radiogroup"></div>
+        <p class="hint" id="qualityHint"></p>
+      </div>
+
+      <button id="checkBtn" type="button" class="btn btn-primary">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+        Check video
+      </button>
+      <button id="submitBtn" type="submit" class="btn btn-primary" hidden>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+        Extract clips (H.265)
+      </button>
+
+      <div id="progressWrap" class="progress-wrap" hidden>
+        <div id="bar" class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i id="barFill"></i></div>
+        <div id="barLabel" class="barlabel"><span id="barPct">0%</span><span id="barMb"></span></div>
+      </div>
+
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+
+      <a id="dl" class="dl" href="#" download hidden>Download result</a>
+      <div id="clipLinks" class="quality" style="margin-top:10px" hidden></div>
+
+      <button id="fullBtn" type="button" class="btn btn-warn" hidden>Download whole video instead</button>
+      <button id="cancelBtn" type="button" class="btn btn-secondary" hidden>Cancel</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <details id="syncBox">
+      <summary>
+        <span class="summary-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#7aa2ff"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>
+          Audio sync adjustment
+        </span>
+        <span style="display:flex;align-items:center;gap:8px">
+          <span class="label-meta" id="syncLabel">Normal</span>
+          <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+        </span>
+      </summary>
+      <div class="details-body">
+        <select id="avsync">
+          <option value="-1">Sound 1.0 s earlier</option>
+          <option value="-0.5">Sound 0.5 s earlier</option>
+          <option value="-0.3">Sound 0.3 s earlier</option>
+          <option value="-0.2">Sound 0.2 s earlier</option>
+          <option value="-0.1">Sound 0.1 s earlier</option>
+          <option value="0" selected>Normal (no adjustment)</option>
+          <option value="0.1">Sound 0.1 s later</option>
+          <option value="0.2">Sound 0.2 s later</option>
+          <option value="0.3">Sound 0.3 s later</option>
+          <option value="0.5">Sound 0.5 s later</option>
+          <option value="1">Sound 1.0 s later</option>
+        </select>
+        <p class="hint">If sound comes <strong>before</strong> the picture, choose "later". If it comes <strong>after</strong>, choose "earlier".</p>
+      </div>
+    </details>
+  </section>
+
+  <section class="panel">
+    <details id="cookieBox">
+      <summary>
+        <span class="summary-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#9b87ff"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+          Cookies (only if YouTube asks to sign in)
+        </span>
+        <span style="display:flex;align-items:center;gap:8px">
+          <span class="label-meta" id="cookiePill">None</span>
+          <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+        </span>
+      </summary>
+      <div class="details-body">
+        <p class="hint" style="margin-top:0">Load a Netscape-format <strong>cookies.txt</strong> from your desktop browser. Stored privately inside this app only — keep Wi-Fi sharing off while loaded.</p>
+        <div class="field" style="margin-top:10px;margin-bottom:8px">
+          <input id="cookieFile" type="file" accept=".txt,text/plain">
+        </div>
+        <div id="cookieState" class="hint"></div>
+        <button id="cookieRemove" type="button" class="btn btn-secondary" hidden>Remove cookies</button>
+      </div>
+    </details>
+  </section>
+
+  <p class="foot">H.265 / HEVC encoding with automatic H.264 fallback · Exact frame cuts · Use only videos you own or are authorized to download and edit.</p>
+</main>
+
+<script>
+const form = document.getElementById('clipForm');
+const button = document.getElementById('submitBtn');
+const checkBtn = document.getElementById('checkBtn');
+const statusBox = document.getElementById('status');
+const qualityWrap = document.getElementById('qualityWrap');
+const qualityBox = document.getElementById('quality');
+const qualityHint = document.getElementById('qualityHint');
+const videoTitleBar = document.getElementById('videoTitleBar');
+const videoTitleText = document.getElementById('videoTitleText');
+const videoDuration = document.getElementById('videoDuration');
+const progressWrap = document.getElementById('progressWrap');
+const bar = document.getElementById('bar');
+const barFill = document.getElementById('barFill');
+const barPct = document.getElementById('barPct');
+const barMb = document.getElementById('barMb');
+const dl = document.getElementById('dl');
+const cancelBtn = document.getElementById('cancelBtn');
+const fullBtn = document.getElementById('fullBtn');
+const syncSelect = document.getElementById('avsync');
+const syncLabel = document.getElementById('syncLabel');
+const modeHint = document.getElementById('modeHint');
+const segBtns = [...document.querySelectorAll('.seg-btn')];
+
+const STORE = 'ytclipper.form.v1';
+let chosenLabelHeight = '';
+let downloadMode = 'partial';
+let avSync = '0';
+let probed = null;
+let currentJob = null;
+let pollTimer = null;
+
+function setStatus(message, kind = '') {
+  statusBox.textContent = message;
+  statusBox.className = 'status show' + (kind ? ' ' + kind : '');
+}
+
+function fmtSize(b) {
+  if (!b || b <= 0) return 'Unknown size';
+  return b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+}
+
+function fmtDur(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function parseLines(text) {
+  return text.split(/\r?\n/).map(x => x.trim()).filter(Boolean).map((line, i) => {
+    const p = line.split('|').map(x => x.trim());
+    const m = p[0].match(/^(\d+(?::\d+){1,2})\s*[-\u2013\u2014]\s*(\d+(?::\d+){1,2})$/);
+    if (!m) throw new Error(`Line ${i + 1} must look like 23:38 - 24:45`);
+    return { start: m[1], end: m[2], label: p[1] || '', title: p[2] || '' };
+  });
+}
+
+function readClips() {
+  const clips = parseLines(document.getElementById('clips').value);
+  if (!clips.length) throw new Error('Enter at least one clip.');
+  return clips;
+}
+
+function resTag(labelH) {
+  if (labelH >= 2160) return { text: '4K', cls: 'uhd' };
+  if (labelH >= 1440) return { text: 'QHD', cls: 'uhd' };
+  if (labelH >= 1080) return { text: 'FHD', cls: 'hd' };
+  if (labelH >= 720) return { text: 'HD', cls: 'hd' };
+  return null;
+}
+
+function loadSaved() {
+  try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; }
+}
+
+function saveForm() {
+  const o = {
+    url: document.getElementById('url').value,
+    clips: document.getElementById('clips').value,
+    labelHeight: chosenLabelHeight,
+    mode: downloadMode,
+    avsync: avSync,
+  };
+  try { localStorage.setItem(STORE, JSON.stringify(o)); } catch {}
+}
+
+function updateModeUI() {
+  const isFullOnly = downloadMode === 'download_only';
+  segBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.mode === downloadMode));
+  document.getElementById('clipsField').hidden = isFullOnly;
+  document.getElementById('clips').required = !isFullOnly;
+  if (downloadMode === 'partial') {
+    modeHint.textContent = 'Fetches only your clip time ranges to save data. Falls back to full download only if you approve.';
+  } else if (downloadMode === 'full') {
+    modeHint.textContent = 'Downloads the full video once, then cuts every clip cleanly from disk. Most reliable.';
+  } else {
+    modeHint.textContent = 'Downloads the entire video as MP4 without cutting or typing timestamps.';
+  }
+  if (!button.disabled) {
+    button.innerHTML = isFullOnly
+      ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg> Download full video'
+      : '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg> Extract clips (H.265)';
+  }
+}
+
+function updateSyncLabel() {
+  const v = Number(avSync);
+  syncLabel.textContent = v === 0 ? 'Normal' : v > 0 ? `+${v}s` : `${v}s`;
+}
+
+(function restore() {
+  const o = loadSaved();
+  if (typeof o.url === 'string') document.getElementById('url').value = o.url;
+  if (typeof o.clips === 'string') document.getElementById('clips').value = o.clips;
+  if (typeof o.labelHeight === 'string') chosenLabelHeight = o.labelHeight;
+  if (['partial', 'full', 'download_only'].includes(o.mode)) downloadMode = o.mode;
+  if (typeof o.avsync === 'string') avSync = o.avsync;
+
+  syncSelect.value = avSync;
+  if (syncSelect.value !== avSync) { syncSelect.value = '0'; avSync = '0'; }
+  updateSyncLabel();
+  syncSelect.addEventListener('change', () => {
+    avSync = syncSelect.value;
+    updateSyncLabel();
+    saveForm();
+  });
+
+  updateModeUI();
+  segBtns.forEach(btn => btn.addEventListener('click', () => {
+    const prev = downloadMode;
+    downloadMode = btn.dataset.mode;
+    updateModeUI();
+    saveForm();
+    if (probed && (prev === 'download_only') !== (downloadMode === 'download_only')) { resetCheck(); } else if (probed) { renderQuality(probed); }
+  }));
+
+  ['url', 'clips'].forEach(id => {
+    document.getElementById(id).addEventListener('input', () => {
+      saveForm();
+      resetCheck();
+    });
+  });
+  window.addEventListener('pagehide', saveForm);
+})();
+
+function setBar(pct, mbText) {
+  progressWrap.hidden = false;
+  const p = Math.max(0, Math.min(100, Math.round(pct || 0)));
+  barFill.style.width = p + '%';
+  barPct.textContent = p + '%';
+  barMb.textContent = mbText || '';
+  bar.setAttribute('aria-valuenow', p);
+}
+
+function hideBar() {
+  progressWrap.hidden = true;
+  barFill.style.width = '0';
+}
+
+function resetCheck() {
+  probed = null;
+  qualityWrap.hidden = true;
+  button.hidden = true;
+  checkBtn.hidden = false;
+}
+
+function optionKey(o) {
+  return String(o.label_height || o.height);
+}
+
+function renderQuality(p) {
+  qualityBox.innerHTML = '';
+  if (p.title) {
+    videoTitleText.textContent = p.title;
+    videoTitleBar.hidden = false;
+  } else {
+    videoTitleBar.hidden = true;
+  }
+  videoDuration.textContent = p.duration ? fmtDur(p.duration) : '';
+
+  const keys = p.options.map(optionKey);
+  if (!keys.includes(chosenLabelHeight)) {
+    const pref = p.options.find(o => (o.label_height || o.height) <= 720) || p.options[p.options.length - 1];
+    chosenLabelHeight = optionKey(pref);
+  }
+
+  p.options.forEach(o => {
+    const key = optionKey(o);
+    const selected = key === chosenLabelHeight;
+    const isPartial = downloadMode === 'partial';
+    const isFullOnly = downloadMode === 'download_only';
+    const isApprox = o.approximate || isPartial;
+    const bytes = isPartial ? o.total_bytes : o.video_bytes;
+    const row = document.createElement('label');
+    row.className = 'q' + (selected ? ' sel' : '');
+
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'res';
+    radio.value = key;
+    radio.checked = selected;
+
+    const body = document.createElement('div');
+    body.className = 'q-body';
+
+    const top = document.createElement('div');
+    top.className = 'q-top';
+
+    const title = document.createElement('div');
+    title.className = 'q-title';
+    const labelH = o.label_height || o.height;
+    title.textContent = `${labelH}p`;
+
+    const badges = document.createElement('span');
+    badges.className = 'badges';
+    const tag = resTag(labelH);
+    if (tag) {
+      const b = document.createElement('span');
+      b.className = `badge ${tag.cls}`;
+      b.textContent = tag.text;
+      badges.append(b);
+    }
+    if (o.portrait) {
+      const b = document.createElement('span');
+      b.className = 'badge vert';
+      b.textContent = 'Vertical';
+      badges.append(b);
+    }
+    if (o.fps && o.fps > 30) {
+      const b = document.createElement('span');
+      b.className = 'badge';
+      b.textContent = `${Math.round(o.fps)}fps`;
+      badges.append(b);
+    }
+    if (o.vcodec) {
+      const b = document.createElement('span');
+      b.className = 'badge';
+      b.textContent = o.vcodec;
+      badges.append(b);
+    }
+    title.append(badges);
+
+    const sizeEl = document.createElement('span');
+    sizeEl.className = 'q-size' + (isApprox ? ' approx' : '');
+    sizeEl.textContent = `${bytes > 0 && isApprox ? '≈' : ''}${fmtSize(bytes)}`;
+
+    top.append(title, sizeEl);
+    body.append(top);
+
+    if (!isFullOnly && o.clip_bytes && o.clip_bytes.length) {
+      const clipsRow = document.createElement('div');
+      clipsRow.className = 'q-clips';
+      o.clip_bytes.forEach((b, i) => {
+        const chip = document.createElement('span');
+        chip.className = 'clip-chip';
+        chip.textContent = `Clip ${i + 1}: ${b > 0 && isApprox ? '≈' : ''}${fmtSize(b)}`;
+        clipsRow.append(chip);
+      });
+      body.append(clipsRow);
+    }
+
+    row.append(radio, body);
+    qualityBox.append(row);
+
+    radio.addEventListener('change', () => {
+      chosenLabelHeight = key;
+      saveForm();
+      [...qualityBox.children].forEach(c => c.classList.toggle('sel', c === row));
+    });
+  });
+
+  qualityHint.textContent = downloadMode === 'partial'
+    ? 'Estimated range download size (actual fetch may be higher due to keyframe seeking). Clips are re-encoded in H.265.'
+    : downloadMode === 'full'
+      ? 'Estimated full source download size. Each clip is cut precisely and re-encoded in H.265 (falls back to H.264).'
+      : 'Estimated full video size. Saved directly as MP4 (stream copy when compatible, else H.265).';
+  qualityWrap.hidden = false;
+  button.hidden = false;
+  checkBtn.hidden = true;
+  saveForm();
+}
+
+checkBtn.addEventListener('click', async () => {
+  const urlField = document.getElementById('url');
+  if (!urlField.reportValidity()) return;
+  const isFullOnly = downloadMode === 'download_only';
+  let clips = [];
+  if (!isFullOnly) {
+    try { clips = readClips(); } catch (err) { setStatus(err.message, 'error'); return; }
+  }
+  checkBtn.disabled = true;
+  checkBtn.textContent = 'Checking video…';
+  setStatus('Looking up available resolutions…');
+  dl.hidden = true;
+  hideBar();
+  try {
+    const r = await fetch('/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: urlField.value.trim(), clips, download_only: isFullOnly }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'Could not check the video.');
+    probed = d;
+    statusBox.className = 'status';
+    renderQuality(d);
+  } catch (err) {
+    setStatus(err.message || 'Something went wrong.', 'error');
+  }
+  checkBtn.disabled = false;
+  checkBtn.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg> Check video';
+});
+
+function finish() {
+  clearTimeout(pollTimer);
+  currentJob = null;
+  button.disabled = false;
+  updateModeUI();
+  cancelBtn.hidden = true;
+  fullBtn.hidden = true;
+}
+
+async function poll(jobId, count) {
+  try {
+    const response = await fetch('/status/' + jobId, { cache: 'no-store' });
+    const data = await response.json();
+    if (response.status === 404) {
+      try { localStorage.removeItem('clipper.job.v1'); } catch {}
+      setStatus('The previous job is no longer available.');
+      finish();
+      return;
+    }
+    if (!response.ok) throw new Error(data.error || 'Lost track of the job.');
+    if (data.state === 'done') {
+      setBar(100, fmtSize(data.size));
+      dl.href = '/result/' + jobId;
+      dl.download = data.filename;
+      dl.hidden = false;
+      dl.textContent = `Download ${data.filename} (${fmtSize(data.size)})`;
+      const encNote = /Encoded with/.test(data.message || '') ? '\n' + data.message.replace(/^Done\.\s*/, '') : '';
+      setStatus(`Done! ${count} clip${count === 1 ? '' : 's'} ready.${encNote}`, 'ok');
+      const cl = document.getElementById('clipLinks');
+      cl.innerHTML = '';
+      cl.hidden = true;
+      if (data.files && data.files.length > 1) {
+        const note = document.createElement('span');
+        note.className = 'hint';
+        note.textContent = 'Or download clips individually:';
+        cl.append(note);
+        data.files.forEach((f, i) => {
+          const a = document.createElement('a');
+          a.className = 'dl sub';
+          a.href = `/result/${jobId}/${i + 1}`;
+          a.download = f.name;
+          a.textContent = `Clip ${i + 1}: ${f.name} (${fmtSize(f.size)})`;
+          cl.append(a);
+        });
+        cl.hidden = false;
+      }
+      finish();
+      return;
+    }
+    if (data.state === 'confirm') {
+      setStatus(data.message);
+      fullBtn.hidden = false;
+      pollTimer = setTimeout(() => poll(jobId, count), 1500);
+      return;
+    }
+    fullBtn.hidden = true;
+    if (data.state === 'error') { hideBar(); setStatus(data.message, 'error'); finish(); return; }
+    if (data.state === 'cancelled') { setStatus('Cancelled.'); finish(); return; }
+    setBar(data.percent || 0, data.expected && data.bytes ? `${fmtSize(data.bytes)} of ≈${fmtSize(data.expected)}` : '');
+    setStatus(data.message + '\nKeep YT Clipper running while processing.');
+    pollTimer = setTimeout(() => poll(jobId, count), 1500);
+  } catch (err) {
+    setStatus('Reconnecting… ' + (err.message || ''));
+    pollTimer = setTimeout(() => poll(jobId, count), 3000);
+  }
+}
+
+fullBtn.addEventListener('click', async () => {
+  if (!currentJob) return;
+  fullBtn.hidden = true;
+  try {
+    await fetch('/decide/' + currentJob, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ download: true }),
+    });
+  } catch {}
+});
+
+cancelBtn.addEventListener('click', async () => {
+  if (!currentJob) return;
+  cancelBtn.disabled = true;
+  try { await fetch('/cancel/' + currentJob, { method: 'POST' }); } catch {}
+  cancelBtn.disabled = false;
+});
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const isFullOnly = downloadMode === 'download_only';
+  const isPartial = downloadMode === 'partial';
+  let clips = [];
+  if (!isFullOnly) {
+    try { clips = readClips(); } catch (err) { setStatus(err.message, 'error'); return; }
+  }
+  if (!probed || !chosenLabelHeight) { setStatus('Check the video first, then pick a resolution.', 'error'); return; }
+  const opt = probed.options.find(o => optionKey(o) === chosenLabelHeight);
+  if (!opt) { setStatus('Please re-check the video and pick a resolution.', 'error'); return; }
+
+  const payload = {
+    url: document.getElementById('url').value.trim(),
+    clips,
+    codec: 'h265',
+    height: opt.height,
+    format_id: opt.format_id || '',
+    expected_bytes: isPartial ? opt.total_bytes : 0,
+    partial: isPartial,
+    download_only: isFullOnly,
+    audio_offset: Number(avSync),
+  };
+
+  dl.hidden = true;
+  document.getElementById('clipLinks').hidden = true;
+  setBar(0, '');
+  button.disabled = true;
+  button.textContent = isFullOnly ? 'Downloading full video…' : (clips.length === 1 ? 'Processing…' : `Processing ${clips.length} clips…`);
+  setStatus(isFullOnly ? 'Starting full download…' : 'Starting H.265 job…');
+
+  try {
+    const response = await fetch('/clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'The clip could not be started.');
+    currentJob = data.job;
+    cancelBtn.hidden = false;
+    try { localStorage.setItem('clipper.job.v1', JSON.stringify({ job: data.job, count: clips.length })); } catch {}
+    poll(data.job, isFullOnly ? 1 : clips.length);
+  } catch (err) {
+    setStatus(err.message || 'Something went wrong.', 'error');
+    finish();
+  }
+});
+
+// Resume the last job after reload.
+try {
+  const j = JSON.parse(localStorage.getItem('clipper.job.v1') || 'null');
+  if (j && j.job) {
+    currentJob = j.job;
+    button.disabled = true;
+    cancelBtn.hidden = false;
+    setStatus('Checking your previous job…');
+    poll(j.job, j.count || 1);
+  }
+} catch {}
+
+// Cookies
+const cookieState = document.getElementById('cookieState');
+const cookiePill = document.getElementById('cookiePill');
+const cookieRemove = document.getElementById('cookieRemove');
+function showCookies(d) {
+  cookieState.textContent = d.present ? `cookies.txt is loaded (${(d.size / 1024).toFixed(1)} KB).` : 'No cookies loaded.';
+  cookiePill.textContent = d.present ? 'Loaded' : 'None';
+  cookieRemove.hidden = !d.present;
+}
+fetch('/cookies').then(r => r.json()).then(showCookies).catch(() => {});
+document.getElementById('cookieFile').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    const r = await fetch('/cookies', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: await f.text() });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Could not save cookies.');
+    showCookies(d);
+  } catch (err) {
+    cookieState.textContent = err.message;
+  }
+  e.target.value = '';
+});
+cookieRemove.addEventListener('click', async () => {
+  try { showCookies(await (await fetch('/cookies', { method: 'DELETE' })).json()); } catch {}
+});
+</script>
+</body>
+</html>

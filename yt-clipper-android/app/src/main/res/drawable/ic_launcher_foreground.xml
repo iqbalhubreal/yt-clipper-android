@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft rounded gradient tile centered inside the adaptive icon safe zone -->
+    <path android:pathData="M30,24h48a10,10 0 0,1 10,10v40a10,10 0 0,1 -10,10h-48a10,10 0 0,1 -10,-10v-40a10,10 0 0,1 10,-10z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="20"
+                android:startY="24"
+                android:endX="88"
+                android:endY="84"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#6366F1" />
+                <item android:offset="0.55" android:color="#7C5CFF" />
+                <item android:offset="1.0" android:color="#38BDF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Diagonal precision cut notch across upper-right corner -->
+    <path
+        android:pathData="M62,24L88,50L88,56L56,24Z"
+        android:fillColor="#0B0E14"
+        android:fillAlpha="0.32" />
+
+    <!-- Subtle inner border highlight -->
+    <path
+        android:pathData="M30,25.5h48a8.5,8.5 0 0,1 8.5,8.5v40a8.5,8.5 0 0,1 -8.5,8.5h-48a8.5,8.5 0 0,1 -8.5,-8.5v-40a8.5,8.5 0 0,1 8.5,-8.5z"
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.22"
+        android:strokeWidth="1.5" />
+
+    <!-- Bold play triangle -->
+    <path
+        android:pathData="M45,40.5C45,38.4 47.3,37.1 49.1,38.2L69.5,50.7C71.2,51.8 71.2,54.2 69.5,55.3L49.1,67.8C47.3,68.9 45,67.6 45,65.5Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Film-strip trim bar on bottom left -->
+    <path
+        android:pathData="M29,73h20a2,2 0 0,1 0,4h-20a2,2 0 0,1 0,-4z"
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.65" />
+
+    <!-- Highlighted clip segment dot on bottom right -->
+    <path
+        android:pathData="M54,73h11a2,2 0 0,1 0,4h-11a2,2 0 0,1 0,-4z"
+        android:fillColor="#34D399" />
+</vector>
