@@ -597,11 +597,11 @@
       </div>
 
       <div id="status" class="status" role="status" aria-live="polite"></div>
+      <p class="hint">Your latest result stays available here for <strong>24 hours</strong>, then it is deleted.</p>
 
       <a id="dl" class="dl" href="#" download hidden>Download result</a>
       <div id="clipLinks" class="quality" style="margin-top:10px" hidden></div>
 
-      <button id="fullBtn" type="button" class="btn btn-warn" hidden>Download whole video instead</button>
       <button id="cancelBtn" type="button" class="btn btn-secondary" hidden>Cancel</button>
     </form>
   </section>
@@ -642,7 +642,7 @@
       <summary>
         <span class="summary-left">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#9b87ff"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-          Cookies (only if YouTube asks to sign in)
+          Cookies (only for private or age-restricted videos)
         </span>
         <span style="display:flex;align-items:center;gap:8px">
           <span class="label-meta" id="cookiePill">None</span>
@@ -681,7 +681,6 @@ const barPct = document.getElementById('barPct');
 const barMb = document.getElementById('barMb');
 const dl = document.getElementById('dl');
 const cancelBtn = document.getElementById('cancelBtn');
-const fullBtn = document.getElementById('fullBtn');
 const syncSelect = document.getElementById('avsync');
 const syncLabel = document.getElementById('syncLabel');
 const modeHint = document.getElementById('modeHint');
@@ -757,7 +756,7 @@ function updateModeUI() {
   document.getElementById('clipsField').hidden = isFullOnly;
   document.getElementById('clips').required = !isFullOnly;
   if (downloadMode === 'partial') {
-    modeHint.textContent = 'Fetches only your clip time ranges to save data. Falls back to full download only if you approve.';
+    modeHint.textContent = 'Fetches only your clip time ranges to save data.';
   } else if (downloadMode === 'full') {
     modeHint.textContent = 'Downloads the full video once, then cuts every clip cleanly from disk. Most reliable.';
   } else {
@@ -937,7 +936,7 @@ function renderQuality(p) {
   });
 
   qualityHint.textContent = downloadMode === 'partial'
-    ? 'Estimated range download size (actual fetch may be higher due to keyframe seeking). Clips are re-encoded in H.265.'
+    ? 'Sizes are a rough guess of the data used; it can be more. The saved clip can differ in size. Clips are re-encoded in H.265.'
     : downloadMode === 'full'
       ? 'Estimated full source download size. Each clip is cut precisely and re-encoded in H.265 (falls back to H.264).'
       : 'Estimated full video size. Saved directly as MP4 (stream copy when compatible, else H.265).';
@@ -984,7 +983,6 @@ function finish() {
   button.disabled = false;
   updateModeUI();
   cancelBtn.hidden = true;
-  fullBtn.hidden = true;
 }
 
 async function poll(jobId, count) {
@@ -1004,8 +1002,8 @@ async function poll(jobId, count) {
       dl.download = data.filename;
       dl.hidden = false;
       dl.textContent = `Download ${data.filename} (${fmtSize(data.size)})`;
-      const encNote = /Encoded with/.test(data.message || '') ? '\n' + data.message.replace(/^Done\.\s*/, '') : '';
-      setStatus(`Done! ${count} clip${count === 1 ? '' : 's'} ready.${encNote}`, 'ok');
+      const encNote = /Encoded with|Downloaded/.test(data.message || '') ? '\n' + data.message.replace(/^Done\.\s*/, '') : '';
+      setStatus(`Done! ${count} clip${count === 1 ? '' : 's'} ready. Kept for 24 hours.${encNote}`, 'ok');
       const cl = document.getElementById('clipLinks');
       cl.innerHTML = '';
       cl.hidden = true;
@@ -1027,16 +1025,9 @@ async function poll(jobId, count) {
       finish();
       return;
     }
-    if (data.state === 'confirm') {
-      setStatus(data.message);
-      fullBtn.hidden = false;
-      pollTimer = setTimeout(() => poll(jobId, count), 1500);
-      return;
-    }
-    fullBtn.hidden = true;
-    if (data.state === 'error') { hideBar(); setStatus(data.message, 'error'); finish(); return; }
-    if (data.state === 'cancelled') { setStatus('Cancelled.'); finish(); return; }
-    setBar(data.percent || 0, data.expected && data.bytes ? `${fmtSize(data.bytes)} of ≈${fmtSize(data.expected)}` : '');
+    if (data.state === 'error') { try { localStorage.removeItem('clipper.job.v1'); } catch {} hideBar(); setStatus(data.message, 'error'); finish(); return; }
+    if (data.state === 'cancelled') { try { localStorage.removeItem('clipper.job.v1'); } catch {} setStatus('Cancelled.'); finish(); return; }
+    setBar(data.percent || 0, '');
     setStatus(data.message + '\nKeep YT Clipper running while processing.');
     pollTimer = setTimeout(() => poll(jobId, count), 1500);
   } catch (err) {
@@ -1045,21 +1036,10 @@ async function poll(jobId, count) {
   }
 }
 
-fullBtn.addEventListener('click', async () => {
-  if (!currentJob) return;
-  fullBtn.hidden = true;
-  try {
-    await fetch('/decide/' + currentJob, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ download: true }),
-    });
-  } catch {}
-});
-
 cancelBtn.addEventListener('click', async () => {
   if (!currentJob) return;
   cancelBtn.disabled = true;
+  setStatus('Cancelling…');
   try { await fetch('/cancel/' + currentJob, { method: 'POST' }); } catch {}
   cancelBtn.disabled = false;
 });

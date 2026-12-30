@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,8 @@ JOBS_LOCK = threading.Lock()
 MAX_BODY_BYTES = 100_000
 MAX_CLIP_SECONDS = 4 * 60 * 60
 MAX_CLIPS = 50
-JOB_TTL_SECONDS = 60 * 60            # finished results are kept this long
+JOB_TTL_SECONDS = 24 * 60 * 60       # finished results are kept this long
+CHUNK_BYTES = 10 * 1024 * 1024       # YouTube slows down long open-ended requests
 HEIGHTS = (360, 480, 720, 1080)
 DEFAULT_HEIGHT = 720
 
@@ -194,27 +196,17 @@ def valid_cookie_text(text: str) -> bool:
     return bool(rows) and sum(1 for l in rows if len(l.split("\t")) == 7) >= 1
 
 
+_RETRY = "Refresh and retry."
 _HINTS = [
-    (r"confirm you.re not a bot|sign in to confirm",
-     "YouTube is asking for a sign-in check. Add cookies.txt from your own logged-in browser (Cookies section below), "
-     "or switch between Wi-Fi and mobile data and try again."),
-    (r"n challenge|nsig|javascript runtime|js runtime|signature solving",
-     "This video needs a JavaScript runtime to unlock its streams. Open /health: js_runtimes should list quickjs "
-     "and quickjs_selftest.ok should be true. Cookies do not fix this. Otherwise update vendor/yt_dlp and vendor/yt_dlp_ejs."),
-    (r"po.?token|proof of origin",
-     "YouTube wants a proof-of-origin (PO) token. You can put one in clipper-settings.json under \"po_tokens\"; they expire quickly."),
-    (r"http error 403|forbidden",
-     "YouTube refused the stream (403). Retry in a minute; if it repeats, add cookies.txt or update vendor/yt_dlp."),
-    (r"http error 429|too many requests",
-     "YouTube is rate-limiting this network. Wait a while or switch network."),
+    (r"confirm you.re not a bot|sign in to confirm you.re|po.?token|proof of origin|http error 403|403 forbidden|"
+     r"http error 429|too many requests", "YouTube blocked this request. " + _RETRY),
     (r"private video|members.only|join this channel|sign in to view",
-     "This video is private or members-only. Add cookies.txt from the account that can watch it."),
+     "This video is private or members-only. Add cookies.txt from an account that can watch it."),
     (r"age.restricted|confirm your age",
-     "This video is age-restricted. Add cookies.txt from a logged-in account that can watch it."),
-    (r"video unavailable|not available|removed|copyright",
-     "YouTube says this video is unavailable (removed, region-locked or blocked)."),
-    (r"unable to download|urlopen error|name or service not known|timed out|network is unreachable",
-     "Network problem while reaching YouTube. Check your connection and try again."),
+     "This video is age-restricted. Add cookies.txt from an account that can watch it."),
+    (r"video unavailable|this video (is|has been) (not available|removed)", "YouTube says this video is unavailable."),
+    (r"urlopen error|name or service not known|timed out|network is unreachable",
+     "The connection to YouTube failed. " + _RETRY),
 ]
 
 
@@ -222,8 +214,9 @@ def explain_error(text: str) -> str:
     clean = re.sub(r"\x1b\[[0-9;]*m", "", text or "")
     for pattern, hint in _HINTS:
         if re.search(pattern, clean, re.I):
-            return f"{hint}\n\nDetails: {clean.strip()[-600:]}"
-    return clean.strip()[-1500:]
+            return hint
+    detail = re.sub(r"https?://\S+", "<url>", clean).strip()[-300:]
+    return "Something went wrong. " + _RETRY + (f"\n\nDetails: {detail}" if detail else "")
 
 
 
@@ -297,19 +290,40 @@ def _desktop_ffmpeg() -> str:
     return found
 
 
+_ACTIVE: dict = {"job": None}      # the job that owns RUN_LOCK
+
+
 def run_ffmpeg(args: list[str], timeout: int = 3600) -> str:
     """Run ffmpeg with the given arguments and return its text output. Raises RuntimeError on failure."""
+    job = _ACTIVE["job"] if threading.current_thread().name == "clip-job" else None
+    if job:
+        _check_cancel(job)
     if _native_ffmpeg is not None:
-        return str(_native_ffmpeg([str(a) for a in args]))
+        try:
+            return str(_native_ffmpeg([str(a) for a in args]))      # stopped by _stop_job()
+        finally:
+            if job:
+                _check_cancel(job)     # a cancelled run is not an encoder failure
     exe = _desktop_ffmpeg()
-    try:
-        r = subprocess.run([exe, *map(str, args)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError("FFmpeg took too long and was stopped.")
-    if r.returncode != 0:
-        raise RuntimeError("FFmpeg failed.\n" + (r.stdout or "")[-3000:])
-    return r.stdout or ""
+    with tempfile.TemporaryFile("w+", errors="replace") as log:
+        proc = subprocess.Popen([exe, *map(str, args)], stdout=log, stderr=subprocess.STDOUT)
+        deadline = time.time() + timeout
+        try:
+            while proc.poll() is None:
+                if job:
+                    _check_cancel(job)
+                if time.time() > deadline:
+                    raise RuntimeError("FFmpeg took too long and was stopped.")
+                time.sleep(0.2)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        log.seek(0)
+        output = log.read()
+    if proc.returncode != 0:
+        raise RuntimeError("FFmpeg failed.\n" + output[-3000:])
+    return output
 
 
 _ENCODERS_CACHE: set[str] | None = None
@@ -350,16 +364,14 @@ def bitrate_kbps(codec: str, height: int) -> int:
 
 # --------------------------------------------------------------------------- jobs
 
-class _SkipPartial(Exception):
-    pass
-
-
 class Cancelled(Exception):
     pass
 
 
 def _set(job: dict, **kw) -> None:
     with JOBS_LOCK:
+        if job.get("cancel") and kw.get("state") != "cancelled":
+            return                       # late progress must not bring a cancelled job back
         job.update(kw)
         job["updated"] = time.time()
 
@@ -367,6 +379,56 @@ def _set(job: dict, **kw) -> None:
 def _check_cancel(job: dict) -> None:
     if job.get("cancel"):
         raise Cancelled()
+
+
+def _stop_job(job: dict) -> None:
+    """Report the job as cancelled at once, then keep stopping its work until the thread exits."""
+    with JOBS_LOCK:
+        if job["state"] not in ("queued", "running"):
+            return
+        job.update(cancel=True, state="cancelled", message="Cancelled.", updated=time.time())
+
+    def stopper():
+        while not job.get("finished"):
+            for sock in list(job.get("socks", ())):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            if _ACTIVE["job"] is job and _native_ffmpeg is not None:
+                try:
+                    from com.arthenica.ffmpegkit import FFmpegKit
+                    FFmpegKit.cancel()
+                except Exception as exc:
+                    print("Could not stop FFmpeg:", exc, file=sys.stderr)
+            time.sleep(0.3)
+
+    threading.Thread(target=stopper, daemon=True).start()
+
+
+def shutdown() -> None:
+    """Called by the app when the server is stopped."""
+    for job in list(JOBS.values()):
+        _stop_job(job)
+
+
+def _save_job(job: dict) -> None:
+    """Remember a finished result on disk, so it survives an app restart."""
+    keys = ("id", "state", "message", "percent", "path", "filename", "mime", "size", "codec", "files", "updated")
+    try:
+        (job["workdir"] / "job.json").write_text(json.dumps({k: job[k] for k in keys if k in job}), encoding="utf-8")
+    except OSError as exc:
+        print("Could not save the job:", exc, file=sys.stderr)
+
+
+def _load_jobs() -> None:
+    for folder in RESULTS_DIR.iterdir():
+        try:
+            job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+            job["workdir"] = folder
+            JOBS[job["id"]] = job
+        except (OSError, ValueError, KeyError):
+            shutil.rmtree(folder, ignore_errors=True)      # left over from an interrupted job
 
 
 def _purge_jobs() -> None:
@@ -377,6 +439,12 @@ def _purge_jobs() -> None:
         gone = [JOBS.pop(jid) for jid in old]
     for j in gone:
         shutil.rmtree(j.get("workdir", ""), ignore_errors=True)
+
+
+RESULTS_DIR = DATA_DIR / "results"
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+_load_jobs()
+_purge_jobs()
 
 
 def _ytdlp_extra_opts(workdir: Path) -> dict:
@@ -401,6 +469,12 @@ def _ytdlp_extra_opts(workdir: Path) -> dict:
     if isinstance(cfg.get("proxy"), str) and cfg["proxy"].strip():
         extra_opts["proxy"] = cfg["proxy"].strip()
     return extra_opts
+
+
+def _audio_fmt(height: int) -> str:
+    """At 144p/240p the audio would outweigh the picture, so take the small track."""
+    small = "wa[ext=m4a]/" if height <= 240 else ""
+    return small + "ba[ext=m4a]/ba/bestaudio"
 
 
 def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_mode: bool = False, remote: bool = False, format_id: str | None = None) -> dict:
@@ -489,7 +563,7 @@ def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_
             info = resolve(video_fmt)
             ainfo = None
             if (info.get("acodec") or "none") == "none":
-                ainfo = resolve("ba[ext=m4a]/ba/bestaudio")
+                ainfo = resolve(_audio_fmt(h))
         except yt_dlp.utils.DownloadError as exc:
             raise RuntimeError("Could not look up the video.\n\n" + explain_error(str(exc)))
         def hdrs(inf: dict) -> str:
@@ -497,6 +571,7 @@ def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_
         return {"video": info["url"], "audio": ainfo["url"] if ainfo else None, "remote": True,
                 "vheaders": hdrs(info), "aheaders": hdrs(ainfo) if ainfo else "",
                 "height": int(info.get("height") or h), "duration": info.get("duration"),
+                "source_kbps": info.get("vbr") or info.get("tbr"),
                 "title": info.get("title") or ""}
 
     _set(job, stage="video", message="Looking up the video…")
@@ -510,10 +585,11 @@ def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_
     if not has_audio:
         _set(job, stage="audio", message="Downloading audio…")
         try:
-            _, apath = fetch("ba[ext=m4a]/ba/bestaudio", "audio")
+            _, apath = fetch(_audio_fmt(h), "audio")
         except yt_dlp.utils.DownloadError as exc:
             raise RuntimeError("Could not download the audio.\n\n" + explain_error(str(exc)))
     return {"video": vpath, "audio": apath, "height": int(info.get("height") or h),
+            "source_kbps": info.get("vbr") or info.get("tbr"),
             "duration": info.get("duration"), "title": info.get("title") or ""}
 
 
@@ -525,85 +601,38 @@ def _clean_err(text: str) -> str:
     return "\n".join((key or lines)[:6])
 
 
-def _protocols_note() -> str:
-    try:
-        text = run_ffmpeg(["-hide_banner", "-protocols"], timeout=60)
-        names = set(re.findall(r"^\s*(\w+)\s*$", text, re.M))
-        return "FFmpeg here supports: " + ", ".join(p for p in ("http", "https", "tls", "crypto") if p in names) + \
-               ("" if "https" in names else "  (no https, so it cannot open YouTube links directly)")
-    except Exception as exc:
-        return "Could not check FFmpeg protocols: " + _clean_err(str(exc))[:200]
-
-
 # Local pass-through: FFmpegKit builds often cannot open https URLs, but can read plain http.
 # This tiny loopback server fetches the real stream (with Range support) and hands it to FFmpeg.
 _PROXY = {"server": None, "routes": {}}
 
 
-def _open_upstream(req):
-    """urlopen with a small receive buffer, so the network is only read as fast as FFmpeg consumes."""
-    import http.client
-    import socket
+def _open_upstream(url: str, headers: dict, job: dict | None):
     import urllib.request
 
-    def create(address, timeout=None, source_address=None):
-        sock = socket.socket(socket.AF_INET6 if ":" in address[0] else socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 128 * 1024)
-        except OSError:
-            pass
-        sock.settimeout(timeout)
-        try:
-            sock.connect(address)
-        except Exception:
-            sock.close()
-            raise
-        return sock
-
-    class HConn(http.client.HTTPConnection):
-        def connect(self):
-            self.sock = create((self.host, self.port), self.timeout)
-
-    class SConn(http.client.HTTPSConnection):
-        def connect(self):
-            sock = create((self.host, self.port), self.timeout)
-            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
-
-    class HHandler(urllib.request.HTTPHandler):
-        def http_open(self, r):
-            return self.do_open(HConn, r)
-
-    class SHandler(urllib.request.HTTPSHandler):
-        def https_open(self, r):
-            return self.do_open(SConn, r, context=self._context)
-
-    return urllib.request.build_opener(HHandler, SHandler).open(req, timeout=60)
+    resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60)
+    sock = getattr(getattr(resp.fp, "raw", None), "_sock", None)
+    if job is not None and sock is not None:
+        job.setdefault("socks", set()).add(sock)         # so cancel can interrupt a slow read
+    return resp
 
 
 def _count_bytes(job: dict, n: int) -> None:
-    """Called for every chunk FFmpeg pulls through the loopback: drives the progress bar."""
-    now = time.time()
+    """Called for every chunk FFmpeg pulls through the loopback: updates the progress display."""
     job["bytes"] = job.get("bytes", 0) + n
+    now = time.time()
     if now - job.get("_last_tick", 0) < 0.3:
         return
     job["_last_tick"] = now
-    expected = job.get("expected") or 0
-    got = job["bytes"]
     idx, total = job.get("clip_index", 1), job.get("clip_total", 1)
-    prev = job.get("percent", 8)
-    if expected and got <= expected * 0.9:
-        pct = 8 + int(88 * got / expected)
-    elif expected:
-        # The estimate was too low (FFmpeg also reads headers and re-reads while seeking, and the bitrate
-        # varies). Creep forward slowly instead of sitting at a fake 95%.
-        job["_creep"] = min(job.get("_creep", 0) + 0.15, 12)
-        pct = min(int(8 + 88 * 0.9 + job["_creep"]), 96)
-    else:
-        pct = prev
-    pct = max(pct, prev)
-    amount = f"{got / 1048576:.1f} MB downloaded (estimate was ~{expected / 1048576:.1f} MB)" if expected and got > expected else \
-        f"{got / 1048576:.1f} of ~{expected / 1048576:.1f} MB" if expected else f"{got / 1048576:.1f} MB"
-    _set(job, percent=pct, message=f"Downloading clip {idx} of {total}: {amount}")
+    seconds, done = job.get("clip_seconds") or 0, 0.0
+    try:    # FFmpeg appends out_time_us=... lines as it writes the clip
+        times = re.findall(r"out_time_us=(\d+)", Path(job["progress_file"]).read_text()[-600:])
+        done = min(int(times[-1]) / 1e6, seconds) if times else 0.0
+    except (KeyError, OSError):
+        pass
+    pct = 8 + int(88 * (idx - 1 + (done / seconds if seconds else 0)) / total)
+    made = f"{int(done)} of {seconds} s ready" if done else "preparing"
+    _set(job, percent=pct, message=f"Clip {idx} of {total}: {made} · {job['bytes'] / 1048576:.1f} MB downloaded")
 
 
 def _is_hls(url: str) -> bool:
@@ -648,7 +677,6 @@ def _rewrite_playlist(text: str, base: str, port: int, headers: dict, job: dict 
 def _start_proxy() -> int:
     import http.server
     import socketserver
-    import urllib.request
     import urllib.error
 
     if _PROXY["server"] is None:
@@ -666,65 +694,102 @@ def _start_proxy() -> int:
             def log_message(self, *a):
                 pass
 
+            def _plain(self, status: int, ctype: str = "", body: bytes = b"", head: bool = False):
+                self.send_response(status)
+                if ctype:
+                    self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if body and not head:
+                    self.wfile.write(body)
+
             def _serve(self, head: bool):
                 route = _PROXY["routes"].get(self.path.strip("/"))
                 if not route:
                     self.send_error(404)
                     return
                 upstream, headers, pjob = route
-                h = dict(headers)
+                if pjob is not None and pjob.get("cancel"):
+                    self._plain(410)
+                    return
                 playlist = self.path.endswith(".m3u8")
-                if self.headers.get("Range") and not playlist:     # a playlist is always fetched whole
-                    h["Range"] = self.headers["Range"]
-                req = urllib.request.Request(upstream, headers=h, method="GET")
+                asked = re.match(r"bytes=(\d+)-(\d*)$", self.headers.get("Range", ""))
+                start = int(asked.group(1)) if asked else 0
+                last = int(asked.group(2)) if asked and asked.group(2) else None
+
+                piece = [512 * 1024]
+
+                def fetch(pos: int):
+                    h = dict(headers)
+                    if not playlist:
+                        end = pos + piece[0] - 1
+                        piece[0] = min(piece[0] * 2, CHUNK_BYTES)
+                        h["Range"] = f"bytes={pos}-{end if last is None else min(end, last)}"
+                    return _open_upstream(upstream, h, pjob)
+
                 try:
-                    resp = _open_upstream(req)
+                    resp = fetch(start)
                 except urllib.error.HTTPError as e:
-                    self.send_response(e.code)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
+                    self._plain(e.code)
                     return
                 except Exception:
-                    self.send_response(502)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
+                    self._plain(502)
                     return
-                with resp:
+                try:
                     if playlist:
-                        try:
-                            body = _rewrite_playlist(resp.read().decode("utf-8", "replace"), resp.geturl(),
-                                                     self.server.server_address[1], headers, pjob).encode("utf-8")
-                        except Exception:
-                            self.send_error(502)
-                            return
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/vnd.apple.mpegurl")
-                        self.send_header("Content-Length", str(len(body)))
-                        self.end_headers()
-                        if not head:
-                            try:
-                                self.wfile.write(body)
-                            except OSError:
-                                pass
+                        with resp:
+                            text = resp.read().decode("utf-8", "replace")
+                            body = _rewrite_playlist(text, resp.geturl(), self.server.server_address[1],
+                                                     headers, pjob).encode("utf-8")
+                        self._plain(200, "application/vnd.apple.mpegurl", body, head)
                         return
-                    self.send_response(resp.status)
-                    for k in ("Content-Type", "Content-Length", "Content-Range"):
-                        if resp.headers.get(k):
-                            self.send_header(k, resp.headers[k])
+                    total = re.search(r"/(\d+)$", resp.headers.get("Content-Range") or "")
+                    stop = None
+                    if resp.status == 206 and total:        # fetched in pieces, served as one stream
+                        size = int(total.group(1))
+                        stop = size if last is None else min(last + 1, size)
+                        self.send_response(206 if asked else 200)
+                        self.send_header("Content-Length", str(stop - start))
+                        if asked:
+                            self.send_header("Content-Range", f"bytes {start}-{stop - 1}/{size}")
+                    else:
+                        self.send_response(resp.status)
+                        if resp.headers.get("Content-Length"):
+                            self.send_header("Content-Length", resp.headers["Content-Length"])
+                        else:
+                            self.close_connection = True
+                    if resp.headers.get("Content-Type"):
+                        self.send_header("Content-Type", resp.headers["Content-Type"])
                     self.send_header("Accept-Ranges", "bytes")
                     self.end_headers()
                     if head:
                         return
-                    try:
-                        while True:
-                            chunk = resp.read(64 * 1024)
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                            if pjob is not None:
-                                _count_bytes(pjob, len(chunk))
-                    except (BrokenPipeError, ConnectionResetError, OSError):
-                        pass
+                    pos = start
+                    while True:
+                        got = 0
+                        with resp:
+                            while True:
+                                chunk = resp.read(64 * 1024)
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                got += len(chunk)
+                                if pjob is not None:
+                                    if pjob.get("cancel"):
+                                        self.close_connection = True
+                                        return
+                                    _count_bytes(pjob, len(chunk))
+                        pos += got
+                        if stop is None or pos >= stop:
+                            return
+                        if not got:
+                            self.close_connection = True
+                            return
+                        resp = fetch(pos)
+                except Exception:                # FFmpeg hung up, or the connection dropped
+                    self.close_connection = True
+                finally:
+                    resp.close()
 
             def do_GET(self):
                 self._serve(False)
@@ -774,12 +839,19 @@ def _encode_clip_with(src: dict, clip: dict, codec: str, encoders: list, out: Pa
     start, end = clip["start_sec"], clip["end_sec"]
     dur = end - start
     kbps = bitrate_kbps(codec, src["height"])
+    if src.get("source_kbps"):        # never spend far more bits than the original has
+        kbps = min(kbps, max(150, int(src["source_kbps"] * 1.5)))
     errors: list[str] = []
     for encoder, template in encoders:
         enc_args = [a.format(kbps=kbps) for a in template]
         if encoder == "copy":
             enc_args = ["-avoid_negative_ts", "make_zero"]
         args = ["-hide_banner", "-loglevel", "error", "-y"]
+        job = _ACTIVE["job"]
+        progress = out.with_suffix(".progress")
+        if job is not None:
+            job["clip_seconds"], job["progress_file"] = dur, str(progress)
+            args += ["-progress", str(progress)]
         if src.get("remote"):
             args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
             if src.get("vheaders"):
@@ -801,7 +873,7 @@ def _encode_clip_with(src: dict, clip: dict, codec: str, encoders: list, out: Pa
             args += ["-ss", str(start), "-i", str(src["audio"] or src["video"])]
         args += ["-t", str(dur), "-map", "0:v:0", "-map", "1:a:0" if separate_audio else "0:a:0?",
                  "-c:v", encoder, *enc_args,
-                 "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+                 "-c:a", "aac", "-b:a", "64k" if src["height"] <= 240 else "160k", "-ar", "48000",
                  "-movflags", "+faststart", "-f", "mp4", str(out)]
         try:
             run_ffmpeg(args)
@@ -817,12 +889,19 @@ def _encode_clip_with(src: dict, clip: dict, codec: str, encoders: list, out: Pa
                 out.unlink()
             except OSError:
                 pass
+        finally:
+            progress.unlink(missing_ok=True)
     raise RuntimeError("Encoding failed with every available encoder.\n\n" + "\n\n".join(errors))
 
 
 def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, partial: bool = False, format_id: str | None = None, download_only: bool = False) -> None:
     workdir: Path = job["workdir"]
+    locked = False
     try:
+        while not locked:                # a cancelled job may still be winding down
+            _check_cancel(job)
+            locked = RUN_LOCK.acquire(timeout=0.3)
+        _ACTIVE["job"] = job
         _set(job, state="running", message="Starting…", percent=2)
         if download_only:
             _set(job, message="Downloading full video…", percent=5)
@@ -902,59 +981,35 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
                                      f"{int(src['duration'] // 60)}:{int(src['duration'] % 60):02d} long.")
             outs: list[tuple[Path, str]] = []
             job["bytes"] = 0
-            job["_creep"] = 0
             for index, clip in enumerate(clips, 1):
                 _check_cancel(job)
                 job["clip_index"], job["clip_total"] = index, len(clips)
                 _set(job, message=f"{'Cutting' if copy_mode else 'Encoding'} clip {index} of {len(clips)} ({CODECS[codec]['label']})…",
                      percent=(60 + int(38 * (index - 1) / len(clips))) if job.get("full")
-                     else max(job.get("percent", 8), 8) if job.get("expected") else 30 + int(65 * (index - 1) / len(clips)))
+                     else 8 + int(88 * (index - 1) / len(clips)))
                 name = f"{index:02d}_{_safe_filename(clip['label'], f'clip_{index:02d}')}.mp4"
                 out = workdir / name
                 used.append(_encode_clip(src, clip, codec, encoders, out))
                 outs.append((out, name))
             return outs
 
-        # First try to fetch only the requested time ranges; if that fails, download the whole video.
         outputs = None
-        partial_error = ""
-        try:
-            if not partial:
-                raise _SkipPartial()
-            rsrc = _download_sources(url, workdir, height, job, copy_mode, remote=True, format_id=format_id)
-            try:
-                outputs = encode_all(_proxify(rsrc, job))
-            except (Cancelled, ValueError):
-                raise
-            except Exception as exc:
-                print("Loopback partial fetch failed, trying direct:", _clean_err(repr(exc))[:500], file=sys.stderr)
-                partial_error = _clean_err(str(exc)).strip()
-                _set(job, message="Retrying the partial fetch another way…")
-                outputs = encode_all(rsrc)
-        except _SkipPartial:
-            pass
-        except (Cancelled, ValueError):
-            raise
-        except Exception as exc:
-            print("Partial download failed, falling back:", _clean_err(repr(exc))[:500], file=sys.stderr)
-            msg = _clean_err(str(exc)).strip()
-            partial_error = (partial_error + "\n\nSecond try: " + msg) if partial_error and msg != partial_error else (msg or partial_error)
-        if outputs is None and partial:
-            # Ask before downloading the whole video.
-            _set(job, state="confirm", decision=None, percent=10,
-                 message="Could not fetch just the clip ranges." + (f"\n\nReason: {partial_error[-900:]}" if partial_error else "") +
-                 "\n\n" + _protocols_note() + "\n\nDownload the whole video instead? This can use a lot of data.")
-            waited = 0.0
-            while job.get("decision") is None:
-                _check_cancel(job)
-                time.sleep(0.5)
-                waited += 0.5
-                if waited > 15 * 60:
-                    raise RuntimeError("No answer received, so the full video was not downloaded.")
-            if job["decision"] is not True:
-                raise RuntimeError("Stopped: the full video was not downloaded.")
-            _set(job, state="running", message="Downloading the full video…")
-        if outputs is None:
+        if partial:
+            # Fetch only the requested time ranges. One more try with fresh links if it fails.
+            for attempt in (1, 2):
+                try:
+                    rsrc = _download_sources(url, workdir, height, job, copy_mode, remote=True, format_id=format_id)
+                    outputs = encode_all(_proxify(rsrc, job))
+                    break
+                except (Cancelled, ValueError):
+                    raise
+                except Exception as exc:
+                    print("Partial fetch failed:", _clean_err(repr(exc))[:900], file=sys.stderr)
+                    if attempt == 2:
+                        raise RuntimeError(explain_error(str(exc)))
+                    used.clear()
+                    _set(job, message="Trying again with fresh links…", percent=8)
+        else:
             job["full"] = True
             _set(job, message="Downloading the full video…", percent=5)
             src = _download_sources(url, workdir, height, job, copy_mode, format_id=format_id)
@@ -976,21 +1031,30 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
                 archive.writestr("README.txt", f"Generated by Local Video Clipper.\nCodec: {CODECS[codec]['label']}\n")
                 for file_path, n in outputs:
                     archive.write(file_path, n)
-        _set(job, state="done", message="Done." + (f" Encoded with {', '.join(sorted(set(used)))}." if used else ""), percent=100, path=str(path), filename=name,
+        _set(job, state="done", message="Done." + (f" Encoded with {', '.join(sorted(set(used)))}." if used else "")
+             + (f" Downloaded {job['bytes'] / 1048576:.1f} MB." if job.get("bytes") else ""), percent=100, path=str(path), filename=name,
              mime=mime, size=path.stat().st_size, codec=codec,
              files=[{"name": n, "path": str(fp), "size": fp.stat().st_size} for fp, n in outputs])
     except ValueError as exc:
         _set(job, state="error", message=str(exc))
         shutil.rmtree(workdir, ignore_errors=True)
     except Cancelled:
-        _set(job, state="cancelled", message="Cancelled.")
         shutil.rmtree(workdir, ignore_errors=True)
     except Exception as exc:
         print("Clip error:", repr(exc), file=sys.stderr)
         _set(job, state="error", message=str(exc)[:5000])
         shutil.rmtree(workdir, ignore_errors=True)
     finally:
-        RUN_LOCK.release()
+        if job["state"] == "done" and not job.get("cancel"):
+            (workdir / "cookies.txt").unlink(missing_ok=True)
+            _save_job(job)
+        else:
+            shutil.rmtree(workdir, ignore_errors=True)
+        job["finished"] = True
+        job.pop("socks", None)
+        if locked:
+            _ACTIVE["job"] = None
+            RUN_LOCK.release()
 
 
 # --------------------------------------------------------------------------- routes
@@ -1145,6 +1209,10 @@ def _probe(url: str, clips: list[dict]) -> dict:
     else:
         a_rate, a_exact = 16000.0, False
 
+    small_rate, small_exact = rate(audios[-1]) if audios else (0.0, False)
+    if small_rate <= 0:
+        small_rate, small_exact = a_rate, a_exact
+
     grouped: dict[int, list[dict]] = {}
     for f in videos:
         label_h, _ = display_res(f)
@@ -1156,6 +1224,7 @@ def _probe(url: str, clips: list[dict]) -> dict:
         cands.sort(key=lambda f: (
             (f.get("vcodec") or "").startswith("avc1"),
             int(f.get("fps") or 0),
+            not (f.get("protocol") or "").startswith("m3u8"),
             rate(f)[0],
         ), reverse=True)
         best = cands[0]
@@ -1163,12 +1232,14 @@ def _probe(url: str, clips: list[dict]) -> dict:
         _, is_portrait = display_res(best)
         v_rate, v_exact = rate(best)
         has_audio = (best.get("acodec") or "none") != "none"
-        per_sec = v_rate + (0.0 if has_audio else a_rate)
-        exact = bool(v_exact and (has_audio or a_exact) and per_sec > 0)
+        low = actual_h <= 240
+        per_sec = v_rate + (0.0 if has_audio else small_rate if low else a_rate)
+        exact = bool(v_exact and (has_audio or (small_exact if low else a_exact)) and per_sec > 0)
         sizes = []
         for c in clips:
             end = min(c["end_sec"], duration) if duration else c["end_sec"]
-            sizes.append(int(per_sec * max(end - c["start_sec"], 0)))
+            # +5 s: fetching starts at an earlier keyframe. +0.5 MB: stream index and read-ahead.
+            sizes.append(int(per_sec * (max(end - c["start_sec"], 0) + 5)) + 512 * 1024)
         options.append({
             "height": actual_h,
             "label_height": label_h,
@@ -1251,17 +1322,18 @@ def clip():
         return error_response(str(exc), 500)
 
     _purge_jobs()
-    if not RUN_LOCK.acquire(blocking=False):
+    if any(j["state"] in ("queued", "running") for j in list(JOBS.values())):
         return error_response("A clip is already processing. Please wait for it to finish.", 429)
     job_id = uuid.uuid4().hex[:12]
-    workdir = Path(tempfile.mkdtemp(prefix="local-clipper-"))
+    workdir = RESULTS_DIR / job_id
+    workdir.mkdir(parents=True)
     job = {"id": job_id, "state": "queued", "message": "Queued…", "percent": 0, "workdir": workdir,
            "created": time.time(), "updated": time.time(), "cancel": False, "expected": expected, "audio_offset": audio_offset}
     with JOBS_LOCK:
         JOBS[job_id] = job
     raw_fmt_id = str(data.get("format_id") or "").strip()
     format_id = raw_fmt_id if re.fullmatch(r"[A-Za-z0-9._-]+", raw_fmt_id) else None
-    threading.Thread(target=_run_job, args=(job, url, clips, codec, height, bool(data.get("partial", True)), format_id, download_only), daemon=True).start()
+    threading.Thread(target=_run_job, args=(job, url, clips, codec, height, bool(data.get("partial", True)), format_id, download_only), daemon=True, name="clip-job").start()
     response = jsonify(job=job_id)
     response.status_code = 202
     return response
@@ -1277,6 +1349,7 @@ def _public(job: dict) -> dict:
 
 @app.get("/status/<job_id>")
 def status(job_id: str):
+    _purge_jobs()
     job = JOBS.get(job_id)
     if not job:
         return error_response("Unknown or expired job.", 404)
@@ -1290,19 +1363,7 @@ def cancel(job_id: str):
     job = JOBS.get(job_id)
     if not job:
         return error_response("Unknown or expired job.", 404)
-    if job["state"] in ("queued", "running", "confirm"):
-        _set(job, cancel=True, message="Cancelling…")
-    return jsonify(_public(job))
-
-
-@app.post("/decide/<job_id>")
-def decide(job_id: str):
-    job = JOBS.get(job_id)
-    if not job:
-        return error_response("Unknown or expired job.", 404)
-    data = request.get_json(silent=True) or {}
-    if job["state"] == "confirm":
-        _set(job, decision=bool(data.get("download")))
+    _stop_job(job)
     return jsonify(_public(job))
 
 

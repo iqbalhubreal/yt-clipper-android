@@ -10,6 +10,7 @@ Standalone Android app built on Serverkit's Kotlin + Chaquopy + FFmpegKit engine
   - **Download full** — downloads the entire video as MP4 without typing timestamps.
 - Default **H.265 / HEVC** encoding (automatic H.264 fallback via Android MediaCodec if HEVC isn't available).
 - Bundled `yt-dlp` and `yt-dlp-ejs` in `app/src/main/python/clipper/vendor/`.
+- Finished results are kept in app storage for 24 hours, then deleted.
 - Foreground service keeps downloads and encoding running with the screen off.
 - Native `DownloadManager` integration for saving finished MP4/ZIP files, plus optional Netscape `cookies.txt` upload stored in app-private storage.
 

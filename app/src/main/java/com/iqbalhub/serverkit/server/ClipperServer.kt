@@ -64,6 +64,9 @@ object ClipperServer {
     }
 
     fun stop(context: Context) = synchronized(lock) {
+        runCatching {
+            if (Python.isStarted()) Python.getInstance().getModule("clipper.server").callAttr("shutdown")
+        }
         runCatching { httpServer?.stop() }
         httpServer = null
         boundPort = 0
