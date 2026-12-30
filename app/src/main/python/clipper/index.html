@@ -1208,6 +1208,16 @@ try {
   }
 } catch {}
 
+// The app reports how each download is going, so the tapped button can show it.
+window.onDownloadState = (url, state) => {
+  document.querySelectorAll('a.dl').forEach(a => {
+    if (a.href !== url) return;
+    a.textContent = state === 'started' ? `Downloading ${a.download}…`
+      : state === 'done' ? `✓ Downloaded ${a.download}`
+      : 'Download failed. Tap to try again';
+  });
+};
+
 // Transcript
 const trGet = document.getElementById('trGet');
 const trLink = document.getElementById('trLink');
