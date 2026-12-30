@@ -65,6 +65,16 @@ def parse_json3(raw: str) -> list[tuple[int, int, str]]:
     return cues
 
 
+def for_clip(cues: list, start_s: int, end_s: int) -> list:
+    """Every line spoken during the clip. A line cut by either edge is kept whole."""
+    return [c for c in cues if c[0] < end_s * 1000 and c[1] > start_s * 1000]
+
+
+def rebase(cues: list, start_s: int) -> list:
+    """Subtitle times counted from the start of the clip, to match the saved video."""
+    return [(max(a - start_s * 1000, 0), b - start_s * 1000, t) for a, b, t in cues]
+
+
 def _srt_time(ms: int) -> str:
     h, ms = divmod(ms, 3_600_000)
     m, ms = divmod(ms, 60_000)
