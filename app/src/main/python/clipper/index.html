@@ -422,6 +422,23 @@
 
     [hidden] { display: none !important; }
 
+    /* Feature switches */
+    .features { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+    .features label {
+      margin: 0; padding: 11px 14px; cursor: pointer;
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md);
+    }
+    .features input {
+      appearance: none; -webkit-appearance: none; flex-shrink: 0; margin: 0; cursor: pointer;
+      width: 36px; height: 20px; border-radius: 999px; background: #3a4356; position: relative;
+    }
+    .features input::after {
+      content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px;
+      border-radius: 50%; background: #fff; transition: left 0.15s ease;
+    }
+    .features input:checked { background: var(--accent); }
+    .features input:checked::after { left: 19px; }
+
     /* Progress bar */
     .progress-wrap { margin-top: 16px; }
     .bar {
@@ -538,6 +555,11 @@
     </div>
   </header>
 
+  <div class="features">
+    <label for="langOn"><span>Audio language</span><input id="langOn" type="checkbox" role="switch"></label>
+    <label for="trOn"><span>Transcript</span><input id="trOn" type="checkbox" role="switch"></label>
+  </div>
+
   <section class="panel">
     <form id="clipForm">
       <div class="field">
@@ -580,6 +602,11 @@
         </div>
         <div id="quality" class="quality" role="radiogroup"></div>
         <p class="hint" id="qualityHint"></p>
+        <div id="langWrap" style="margin-top:14px" hidden>
+          <label for="lang"><span>Audio language</span></label>
+          <select id="lang"></select>
+        </div>
+        <p class="hint" id="oneLang" hidden>This video has only one audio language.</p>
       </div>
 
       <button id="checkBtn" type="button" class="btn btn-primary">
@@ -604,6 +631,31 @@
 
       <button id="cancelBtn" type="button" class="btn btn-secondary" hidden>Cancel</button>
     </form>
+  </section>
+
+  <section class="panel" id="trPanel" hidden>
+    <details id="trBox">
+      <summary>
+        <span class="summary-left">Transcript (SRT, TXT, PDF, DOCX)</span>
+        <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+      </summary>
+      <div class="details-body">
+        <p class="hint" style="margin-top:0">Uses the YouTube URL above. Covers the whole video.</p>
+        <button id="trGet" type="button" class="btn btn-secondary">Get transcript</button>
+        <div id="trOptions" style="margin-top:12px" hidden>
+          <label for="trTrack"><span>Transcript language</span></label>
+          <select id="trTrack"></select>
+          <div id="trFormats" style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px">
+            <button type="button" class="btn btn-secondary" data-format="srt">SRT</button>
+            <button type="button" class="btn btn-secondary" data-format="txt">TXT</button>
+            <button type="button" class="btn btn-secondary" data-format="pdf">PDF</button>
+            <button type="button" class="btn btn-secondary" data-format="docx">DOCX</button>
+          </div>
+        </div>
+        <div id="trStatus" class="status" role="status" aria-live="polite"></div>
+        <a id="trLink" class="dl" href="#" download hidden></a>
+      </div>
+    </details>
   </section>
 
   <section class="panel">
@@ -746,6 +798,8 @@ function saveForm() {
     labelHeight: chosenLabelHeight,
     mode: downloadMode,
     avsync: avSync,
+    langOn: document.getElementById('langOn').checked,
+    trOn: document.getElementById('trOn').checked,
   };
   try { localStorage.setItem(STORE, JSON.stringify(o)); } catch {}
 }
@@ -781,6 +835,19 @@ function updateSyncLabel() {
   if (typeof o.labelHeight === 'string') chosenLabelHeight = o.labelHeight;
   if (['partial', 'full', 'download_only'].includes(o.mode)) downloadMode = o.mode;
   if (typeof o.avsync === 'string') avSync = o.avsync;
+
+  ['langOn', 'trOn'].forEach(id => {
+    const box = document.getElementById(id);
+    box.checked = o[id] === true;           // off unless you turned it on
+    box.addEventListener('change', () => {
+      if (id === 'langOn' && !box.checked) document.getElementById('lang').value = '';
+      if (id === 'trOn') document.getElementById('trBox').open = box.checked;
+      showFeatures();
+      saveForm();
+    });
+  });
+  document.getElementById('trBox').open = o.trOn === true;
+  showFeatures();
 
   syncSelect.value = avSync;
   if (syncSelect.value !== avSync) { syncSelect.value = '0'; avSync = '0'; }
@@ -832,6 +899,35 @@ function resetCheck() {
 
 function optionKey(o) {
   return String(o.label_height || o.height);
+}
+
+function renderLanguages(list) {
+  const select = document.getElementById('lang');
+  const previous = select.value;
+  let names = null;
+  try { names = new Intl.DisplayNames(['en'], { type: 'language' }); } catch {}
+  select.innerHTML = '';
+  select.add(new Option('Original', ''));
+  list.filter(l => !l.original).forEach(l => {
+    let name = l.code;
+    try { name = names.of(l.code) || l.code; } catch {}
+    select.add(new Option(name, l.code));
+  });
+  const original = list.find(l => l.original);
+  if (original) {
+    try { select.options[0].text = `Original (${names.of(original.code)})`; } catch {}
+  }
+  select.value = previous;
+  if (select.value !== previous) select.value = '';
+  showFeatures();
+}
+
+function showFeatures() {
+  const langOn = document.getElementById('langOn').checked;
+  const choices = probed ? (probed.languages || []).length : 0;
+  document.getElementById('langWrap').hidden = !langOn || choices < 2;
+  document.getElementById('oneLang').hidden = !langOn || !probed || choices >= 2;
+  document.getElementById('trPanel').hidden = !document.getElementById('trOn').checked;
 }
 
 function renderQuality(p) {
@@ -940,6 +1036,7 @@ function renderQuality(p) {
     : downloadMode === 'full'
       ? 'Estimated full source download size. Each clip is cut precisely and re-encoded in H.265 (falls back to H.264).'
       : 'Estimated full video size. Saved directly as MP4 (stream copy when compatible, else H.265).';
+  renderLanguages(p.languages || []);
   qualityWrap.hidden = false;
   button.hidden = false;
   checkBtn.hidden = true;
@@ -1066,6 +1163,7 @@ form.addEventListener('submit', async (event) => {
     partial: isPartial,
     download_only: isFullOnly,
     audio_offset: Number(avSync),
+    audio_lang: document.getElementById('langOn').checked ? document.getElementById('lang').value : '',
   };
 
   dl.hidden = true;
@@ -1104,6 +1202,83 @@ try {
     poll(j.job, j.count || 1);
   }
 } catch {}
+
+// Transcript
+const trGet = document.getElementById('trGet');
+const trLink = document.getElementById('trLink');
+const trStatus = document.getElementById('trStatus');
+const trButtons = [...document.querySelectorAll('#trFormats button')];
+let trToken = null;
+
+function trSay(message, kind = '') {
+  trStatus.textContent = message;
+  trStatus.className = message ? 'status show' + (kind ? ' ' + kind : '') : 'status';
+}
+
+async function trPost(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Something went wrong. Refresh and retry.');
+  return d;
+}
+
+function trBusy(busy) {
+  [trGet, ...trButtons].forEach(b => b.disabled = busy);
+}
+
+function trReset() {
+  trToken = null;
+  document.getElementById('trOptions').hidden = true;
+  trLink.hidden = true;
+  trSay('');
+}
+
+document.getElementById('url').addEventListener('input', trReset);
+document.getElementById('trTrack').addEventListener('change', () => { trLink.hidden = true; });
+
+trGet.addEventListener('click', async () => {
+  const urlField = document.getElementById('url');
+  if (!urlField.reportValidity()) return;
+  const url = urlField.value.trim();
+  trReset();
+  trBusy(true);
+  trSay('Looking up the transcript…');
+  try {
+    const d = await trPost('/transcript/tracks', { url });
+    if (url === urlField.value.trim()) {
+      trToken = d.token;
+      const select = document.getElementById('trTrack');
+      select.innerHTML = '';
+      d.tracks.forEach((label, i) => select.add(new Option(label, i)));
+      document.getElementById('trOptions').hidden = false;
+      trSay('');
+    }
+  } catch (err) {
+    trSay(err.message, 'error');
+  }
+  trBusy(false);
+});
+
+trButtons.forEach(button => button.addEventListener('click', async () => {
+  trLink.hidden = true;
+  trBusy(true);
+  trSay(`Making the ${button.textContent} file…`);
+  try {
+    const d = await trPost('/transcript/make', {
+      token: trToken,
+      track: Number(document.getElementById('trTrack').value),
+      format: button.dataset.format,
+    });
+    trLink.href = d.url;
+    trLink.download = d.filename;
+    trLink.textContent = `Download ${button.textContent} (${fmtSize(d.size)})`;
+    trLink.hidden = false;
+    trSay('');
+  } catch (err) {
+    trSay(err.message, 'error');
+  }
+  trBusy(false);
+}));
 
 // Cookies
 const cookieState = document.getElementById('cookieState');
