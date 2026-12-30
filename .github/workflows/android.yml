@@ -27,12 +27,7 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Build release APK (unsigned unless SERVERKIT_KEYSTORE secrets are provided)
-        run: gradle assembleRelease --stacktrace
-
       - uses: actions/upload-artifact@v4
         with:
-          name: yt-clipper-apks
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+          name: yt-clipper-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
