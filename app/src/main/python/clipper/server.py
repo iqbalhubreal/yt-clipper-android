@@ -1513,6 +1513,35 @@ def _fetch_captions(url: str) -> str:
             return ydl.urlopen(url).read().decode("utf-8")
 
 
+def _write_clip_transcripts(folder: Path, fmt: str, title: str, cues: list, code: str,
+                            clips: list[dict]) -> tuple[str, list[int]]:
+    """One file per clip (zipped when there are several). Returns the name and the clips without speech."""
+    made: list[str] = []
+    silent: list[int] = []
+    for index, clip in enumerate(clips, 1):
+        part = transcript.for_clip(cues, clip["start_sec"], clip["end_sec"])
+        if not part:
+            silent.append(index)
+            continue
+        if fmt == "srt":
+            part = transcript.rebase(part, clip["start_sec"])
+        # Same names as the video files, so players pair each subtitle with its clip.
+        label = _safe_filename(clip["label"], f"clip_{index:02d}")
+        name = f"clip.{fmt}" if len(clips) == 1 else f"{index:02d}_{label}.{fmt}"
+        transcript.write(folder / name, fmt, f"{title} ({clip['start']} - {clip['end']})", part, code)
+        made.append(name)
+    if not made:
+        raise ValueError("No speech was found during your clip times.")
+    if len(clips) == 1:
+        return made[0], silent
+    archive_name = f"clip_transcripts_{fmt}.zip"
+    with zipfile.ZipFile(folder / archive_name, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in made:
+            archive.write(folder / name, name)
+            (folder / name).unlink()
+    return archive_name, silent
+
+
 @app.post("/transcript/make")
 def transcript_make():
     data = request.get_json(silent=True) or {}
@@ -1523,22 +1552,42 @@ def transcript_make():
         return error_response("Tap Get transcript again.", 404)
     if fmt not in transcript.FORMATS or not isinstance(index, int) or not 0 <= index < len(video["tracks"]):
         return error_response("Choose a language and a format.")
+    clips = None
+    if data.get("scope") == "clips":
+        text = str(data.get("clips_text") or "")
+        if not text.strip():
+            return error_response("Enter your clip times in the Clip timestamps box first.")
+        try:
+            clips = parse_clip_lines(text)
+        except ValueError as exc:
+            return error_response(str(exc))
     track = video["tracks"][index]
     _purge_transcripts()
     folder = TRANSCRIPT_DIR / uuid.uuid4().hex
+    silent: list[int] = []
     try:
         cues = video["cues"].get(index) or transcript.parse_json3(_fetch_captions(track["url"]))
         if not cues:
             return error_response("That transcript came back empty. Refresh and retry.", 502)
         video["cues"][index] = cues
-        name = f"{_safe_filename(video['title'], 'transcript')}_{_safe_filename(track['code'], 'text')}.{fmt}"
         folder.mkdir(parents=True)
-        transcript.write(folder / name, fmt, video["title"], cues, track["code"])
+        if clips:
+            name, silent = _write_clip_transcripts(folder, fmt, video["title"], cues, track["code"], clips)
+        else:
+            name = f"{_safe_filename(video['title'], 'transcript')}_{_safe_filename(track['code'], 'text')}.{fmt}"
+            transcript.write(folder / name, fmt, video["title"], cues, track["code"])
+    except ValueError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(exc, json.JSONDecodeError):
+            return error_response("That transcript could not be read. Refresh and retry.", 502)
+        return error_response(str(exc))
     except Exception as exc:
         shutil.rmtree(folder, ignore_errors=True)
         print("Transcript error:", _clean_err(repr(exc))[:600], file=sys.stderr)
         return error_response(explain_error(str(exc)), 500)
-    return jsonify(url=f"/transcript/file/{folder.name}/{name}", filename=name, size=(folder / name).stat().st_size)
+    note = f"No speech in clip {', '.join(map(str, silent))}, so it has no file." if silent else ""
+    return jsonify(url=f"/transcript/file/{folder.name}/{name}", filename=name, size=(folder / name).stat().st_size,
+                   note=note)
 
 
 @app.get("/transcript/file/<file_id>/<name>")
@@ -1547,7 +1596,7 @@ def transcript_file(file_id: str, name: str):
     path = TRANSCRIPT_DIR / file_id / name
     if not re.fullmatch(r"[0-9a-f]{32}", file_id) or name in (".", "..") or not path.is_file():
         return error_response("This file has expired. Make it again.", 404)
-    return _file_response(path, transcript.FORMATS.get(path.suffix[1:], "application/octet-stream"), name)
+    return _file_response(path, transcript.FORMATS.get(path.suffix[1:], "application/zip"), name)
 
 
 _purge_transcripts()
