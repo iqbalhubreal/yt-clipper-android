@@ -640,11 +640,16 @@
         <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
       </summary>
       <div class="details-body">
-        <p class="hint" style="margin-top:0">Uses the YouTube URL above. Covers the whole video.</p>
+        <p class="hint" style="margin-top:0">Uses the YouTube URL above.</p>
         <button id="trGet" type="button" class="btn btn-secondary">Get transcript</button>
         <div id="trOptions" style="margin-top:12px" hidden>
           <label for="trTrack"><span>Transcript language</span></label>
           <select id="trTrack"></select>
+          <label for="trScope" style="margin-top:10px"><span>Which part</span></label>
+          <select id="trScope">
+            <option value="all">Whole video</option>
+            <option value="clips">My clips</option>
+          </select>
           <div id="trFormats" style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px">
             <button type="button" class="btn btn-secondary" data-format="srt">SRT</button>
             <button type="button" class="btn btn-secondary" data-format="txt">TXT</button>
@@ -1234,7 +1239,9 @@ function trReset() {
 }
 
 document.getElementById('url').addEventListener('input', trReset);
-document.getElementById('trTrack').addEventListener('change', () => { trLink.hidden = true; });
+['trTrack', 'trScope', 'clips'].forEach(id => {
+  document.getElementById(id).addEventListener('input', () => { trLink.hidden = true; trSay(''); });
+});
 
 trGet.addEventListener('click', async () => {
   const urlField = document.getElementById('url');
@@ -1268,12 +1275,15 @@ trButtons.forEach(button => button.addEventListener('click', async () => {
       token: trToken,
       track: Number(document.getElementById('trTrack').value),
       format: button.dataset.format,
+      scope: document.getElementById('trScope').value,
+      clips_text: document.getElementById('clips').value,
     });
     trLink.href = d.url;
     trLink.download = d.filename;
-    trLink.textContent = `Download ${button.textContent} (${fmtSize(d.size)})`;
+    const zipped = d.filename.endsWith('.zip') ? ' for your clips, ZIP' : '';
+    trLink.textContent = `Download ${button.textContent}${zipped} (${fmtSize(d.size)})`;
     trLink.hidden = false;
-    trSay('');
+    trSay(d.note || '');
   } catch (err) {
     trSay(err.message, 'error');
   }
