@@ -487,7 +487,7 @@ def _audio_fmt(height: int, lang: str | None = None) -> str:
             f"{pick}[ext=m4a]/ba/bestaudio")
 
 
-def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_mode: bool = False, remote: bool = False, format_id: str | None = None, audio_lang: str | None = None) -> dict:
+def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_mode: bool = False, remote: bool = False, format_id: str | None = None, audio_lang: str | None = None, media_mode: str = "both") -> dict:
     """Download the video (and a separate audio stream when needed) with yt-dlp, in-process.
 
     Streams are fetched separately and never merged by yt-dlp, because merging needs an ffmpeg
@@ -569,20 +569,38 @@ def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_
             if not inf or not inf.get("url"):
                 raise RuntimeError("yt-dlp returned no direct stream URL.")
             return inf
+        def hdrs(inf: dict) -> str:
+            return "".join(f"{k}: {v}\r\n" for k, v in (inf.get("http_headers") or {}).items())
         try:
+            if media_mode == "audio":
+                _set(job, stage="audio", message="Looking up the audio…")
+                ainfo = resolve(_audio_fmt(h, audio_lang))
+                return {"video": None, "audio": ainfo["url"], "remote": True,
+                        "vheaders": "", "aheaders": hdrs(ainfo),
+                        "height": h, "duration": ainfo.get("duration"),
+                        "source_kbps": ainfo.get("abr") or ainfo.get("tbr"),
+                        "title": ainfo.get("title") or ""}
             info = resolve(video_fmt)
             ainfo = None
-            if (info.get("acodec") or "none") == "none" or (audio_lang and info.get("language") != audio_lang):
+            if media_mode != "video" and ((info.get("acodec") or "none") == "none" or (audio_lang and info.get("language") != audio_lang)):
                 ainfo = resolve(_audio_fmt(h, audio_lang))
         except yt_dlp.utils.DownloadError as exc:
             raise RuntimeError("Could not look up the video.\n\n" + explain_error(str(exc)))
-        def hdrs(inf: dict) -> str:
-            return "".join(f"{k}: {v}\r\n" for k, v in (inf.get("http_headers") or {}).items())
         return {"video": info["url"], "audio": ainfo["url"] if ainfo else None, "remote": True,
                 "vheaders": hdrs(info), "aheaders": hdrs(ainfo) if ainfo else "",
                 "height": int(info.get("height") or h), "duration": info.get("duration"),
                 "source_kbps": info.get("vbr") or info.get("tbr"),
                 "title": info.get("title") or ""}
+
+    if media_mode == "audio":
+        _set(job, stage="audio", message="Downloading audio…")
+        try:
+            ainfo, apath = fetch(_audio_fmt(h, audio_lang), "audio")
+        except yt_dlp.utils.DownloadError as exc:
+            raise RuntimeError("Could not download the audio.\n\n" + explain_error(str(exc)))
+        return {"video": None, "audio": apath, "height": h,
+                "source_kbps": ainfo.get("abr") or ainfo.get("tbr"),
+                "duration": ainfo.get("duration"), "title": ainfo.get("title") or ""}
 
     _set(job, stage="video", message="Looking up the video…")
     try:
@@ -592,7 +610,7 @@ def _download_sources(url: str, workdir: Path, max_height: int, job: dict, copy_
 
     has_audio = (info.get("acodec") or "none") != "none" and (not audio_lang or info.get("language") == audio_lang)
     apath = None
-    if not has_audio:
+    if media_mode != "video" and not has_audio:
         _set(job, stage="audio", message="Downloading audio…")
         try:
             _, apath = fetch(_audio_fmt(h, audio_lang), "audio")
@@ -828,26 +846,58 @@ def _proxify(src: dict, job: dict | None = None) -> dict:
         return _local_url(port, url, hdrs, job, ".m3u8" if _is_hls(url) else "")
 
     out = dict(src)
-    out["video"] = wrap(src["video"], src.get("vheaders"))
+    if src.get("video"):
+        out["video"] = wrap(src["video"], src.get("vheaders"))
     if src.get("audio"):
         out["audio"] = wrap(src["audio"], src.get("aheaders"))
     out["vheaders"] = out["aheaders"] = ""
     return out
 
 
-def _encode_clip(src: dict, clip: dict, codec: str, encoders: list, out: Path) -> str:
+def _encode_clip(src: dict, clip: dict, codec: str, encoders: list, out: Path, media_mode: str = "both") -> str:
+    if media_mode == "audio":
+        return _encode_clip_with(src, clip, codec, encoders, out, media_mode="audio")
     try:
-        return _encode_clip_with(src, clip, codec, encoders, out)
+        return _encode_clip_with(src, clip, codec, encoders, out, media_mode=media_mode)
     except RuntimeError as exc:
         if codec != "h265":
             raise
         print("H.265 encode failed, falling back to H.264:", _clean_err(str(exc))[:300], file=sys.stderr)
-        return _encode_clip_with(src, clip, "h264", pick_encoders("h264"), out)
+        return _encode_clip_with(src, clip, "h264", pick_encoders("h264"), out, media_mode=media_mode)
 
 
-def _encode_clip_with(src: dict, clip: dict, codec: str, encoders: list, out: Path) -> str:
+def _encode_clip_with(src: dict, clip: dict, codec: str, encoders: list, out: Path, media_mode: str = "both") -> str:
     start, end = clip["start_sec"], clip["end_sec"]
     dur = end - start
+    if media_mode == "audio":
+        args = ["-hide_banner", "-loglevel", "error", "-y"]
+        job = _ACTIVE["job"]
+        progress = out.with_suffix(".progress")
+        if job is not None:
+            job["clip_seconds"], job["progress_file"] = dur, str(progress)
+            args += ["-progress", str(progress)]
+        if src.get("remote"):
+            args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+            if src.get("aheaders"):
+                args += ["-headers", src["aheaders"]]
+        args += ["-ss", str(start), "-i", str(src["audio"]), "-t", str(dur),
+                 "-vn", "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+                 "-movflags", "+faststart", "-f", "mp4", str(out)]
+        try:
+            run_ffmpeg(args)
+            if not out.is_file() or out.stat().st_size == 0:
+                raise RuntimeError("FFmpeg produced an empty audio file.")
+            run_ffmpeg(["-hide_banner", "-loglevel", "error", "-i", str(out), "-t", "5", "-map", "0:a:0", "-f", "null", "-"],
+                       timeout=300)
+            return "aac"
+        except RuntimeError:
+            try:
+                out.unlink()
+            except OSError:
+                pass
+            raise
+        finally:
+            progress.unlink(missing_ok=True)
     kbps = bitrate_kbps(codec, src["height"])
     if src.get("source_kbps"):        # never spend far more bits than the original has
         kbps = min(kbps, max(150, int(src["source_kbps"] * 1.5)))
@@ -881,10 +931,15 @@ def _encode_clip_with(src: dict, clip: dict, codec: str, encoders: list, out: Pa
             if off > 0:
                 args += ["-itsoffset", f"{off:.3f}"]
             args += ["-ss", str(start), "-i", str(src["audio"] or src["video"])]
-        args += ["-t", str(dur), "-map", "0:v:0", "-map", "1:a:0" if separate_audio else "0:a:0?",
-                 "-c:v", encoder, *enc_args,
-                 "-c:a", "aac", "-b:a", "64k" if src["height"] <= 240 else "160k", "-ar", "48000",
-                 "-movflags", "+faststart", "-f", "mp4", str(out)]
+        if media_mode == "video":
+            args += ["-t", str(dur), "-map", "0:v:0", "-an",
+                     "-c:v", encoder, *enc_args,
+                     "-movflags", "+faststart", "-f", "mp4", str(out)]
+        else:
+            args += ["-t", str(dur), "-map", "0:v:0", "-map", "1:a:0" if separate_audio else "0:a:0?",
+                     "-c:v", encoder, *enc_args,
+                     "-c:a", "aac", "-b:a", "64k" if src["height"] <= 240 else "160k", "-ar", "48000",
+                     "-movflags", "+faststart", "-f", "mp4", str(out)]
         try:
             run_ffmpeg(args)
             if not out.is_file() or out.stat().st_size == 0:
@@ -904,7 +959,9 @@ def _encode_clip_with(src: dict, clip: dict, codec: str, encoders: list, out: Pa
     raise RuntimeError("Encoding failed with every available encoder.\n\n" + "\n\n".join(errors))
 
 
-def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, partial: bool = False, format_id: str | None = None, download_only: bool = False, audio_lang: str | None = None) -> None:
+def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, partial: bool = False, format_id: str | None = None, download_only: bool = False, audio_lang: str | None = None, media_mode: str = "both") -> None:
+    if media_mode not in ("both", "audio", "video"):
+        media_mode = "both"
     workdir: Path = job["workdir"]
     locked = False
     try:
@@ -914,19 +971,68 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
         _ACTIVE["job"] = job
         _set(job, state="running", message="Starting…", percent=2)
         if download_only:
+            if media_mode == "audio":
+                _set(job, message="Downloading full audio…", percent=5)
+                src = _download_sources(url, workdir, height, job, copy_mode=False, format_id=format_id, audio_lang=audio_lang, media_mode="audio")
+                _check_cancel(job)
+                _set(job, message="Saving M4A…", percent=82)
+                safe_title = _safe_filename(src.get("title") or "audio", "audio")
+                filename = f"{safe_title}.m4a"
+                out = workdir / filename
+                used_enc = "aac"
+                try:
+                    run_ffmpeg(["-hide_banner", "-loglevel", "error", "-y", "-i", str(src["audio"]),
+                                "-vn", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", str(out)])
+                    if not out.is_file() or out.stat().st_size == 0:
+                        raise RuntimeError("Empty audio copy")
+                except RuntimeError:
+                    try:
+                        out.unlink()
+                    except OSError:
+                        pass
+                    _set(job, message="Converting audio to M4A…", percent=86)
+                    run_ffmpeg(["-hide_banner", "-loglevel", "error", "-y", "-i", str(src["audio"]),
+                                "-vn", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", "-f", "mp4", str(out)])
+                    if not out.is_file() or out.stat().st_size == 0:
+                        raise RuntimeError("Could not package the downloaded audio as M4A.")
+                try:
+                    Path(src["audio"]).unlink()
+                except OSError:
+                    pass
+                _set(
+                    job,
+                    state="done",
+                    message=f"Done. Full audio ready ({used_enc}).",
+                    percent=100,
+                    path=str(out),
+                    filename=filename,
+                    mime="audio/mp4",
+                    size=out.stat().st_size,
+                    codec=used_enc,
+                    files=[{"name": filename, "path": str(out), "size": out.stat().st_size}],
+                )
+                return
+
             _set(job, message="Downloading full video…", percent=5)
-            src = _download_sources(url, workdir, height, job, copy_mode=False, format_id=format_id, audio_lang=audio_lang)
+            src = _download_sources(url, workdir, height, job, copy_mode=False, format_id=format_id, audio_lang=audio_lang, media_mode=media_mode)
             _check_cancel(job)
             _set(job, message="Saving MP4…", percent=82)
             safe_title = _safe_filename(src.get("title") or "video", "video")
             filename = f"{safe_title}.mp4"
             out = workdir / filename
             args = ["-hide_banner", "-loglevel", "error", "-y", "-i", str(src["video"])]
-            if src["audio"]:
-                args += ["-i", str(src["audio"]), "-map", "0:v:0", "-map", "1:a:0"]
+            if media_mode == "video":
+                args += ["-map", "0:v:0", "-an"]
+                tail_copy = ["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4", str(out)]
+                tail_enc_extra = ["-movflags", "+faststart", "-f", "mp4", str(out)]
             else:
-                args += ["-map", "0:v:0", "-map", "0:a:0?"]
-            mux_args = args + ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-f", "mp4", str(out)]
+                if src["audio"]:
+                    args += ["-i", str(src["audio"]), "-map", "0:v:0", "-map", "1:a:0"]
+                else:
+                    args += ["-map", "0:v:0", "-map", "0:a:0?"]
+                tail_copy = ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-f", "mp4", str(out)]
+                tail_enc_extra = ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-f", "mp4", str(out)]
+            mux_args = args + tail_copy
             used_enc = "copy"
             try:
                 run_ffmpeg(mux_args)
@@ -939,14 +1045,13 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
                     pass
                 _set(job, message="Remux failed — encoding video to MP4…", percent=86)
                 encoders = pick_encoders("h265")
-                full_clip = {"start_sec": 0, "end_sec": max(int(src.get("duration") or 0), 1)}
                 # Encode full video without forcing -t if duration is unknown
                 enc_done = False
                 kbps = bitrate_kbps("h265", src["height"])
                 for enc_name, enc_tpl in encoders:
                     try:
                         ea = [a.format(kbps=kbps) for a in enc_tpl]
-                        run_ffmpeg(args + ["-c:v", enc_name, *ea, "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-f", "mp4", str(out)])
+                        run_ffmpeg(args + ["-c:v", enc_name, *ea, *tail_enc_extra])
                         if out.is_file() and out.stat().st_size > 0:
                             used_enc = enc_name
                             enc_done = True
@@ -997,9 +1102,10 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
                 _set(job, message=f"{'Cutting' if copy_mode else 'Encoding'} clip {index} of {len(clips)} ({CODECS[codec]['label']})…",
                      percent=(60 + int(38 * (index - 1) / len(clips))) if job.get("full")
                      else 8 + int(88 * (index - 1) / len(clips)))
-                name = f"{index:02d}_{_safe_filename(clip['label'], f'clip_{index:02d}')}.mp4"
+                ext = "m4a" if media_mode == "audio" else "mp4"
+                name = f"{index:02d}_{_safe_filename(clip['label'], f'clip_{index:02d}')}.{ext}"
                 out = workdir / name
-                used.append(_encode_clip(src, clip, codec, encoders, out))
+                used.append(_encode_clip(src, clip, codec, encoders, out, media_mode=media_mode))
                 outs.append((out, name))
             return outs
 
@@ -1008,7 +1114,7 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
             # Fetch only the requested time ranges. One more try with fresh links if it fails.
             for attempt in (1, 2):
                 try:
-                    rsrc = _download_sources(url, workdir, height, job, copy_mode, remote=True, format_id=format_id, audio_lang=audio_lang)
+                    rsrc = _download_sources(url, workdir, height, job, copy_mode, remote=True, format_id=format_id, audio_lang=audio_lang, media_mode=media_mode)
                     outputs = encode_all(_proxify(rsrc, job))
                     break
                 except (Cancelled, ValueError):
@@ -1022,7 +1128,7 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
         else:
             job["full"] = True
             _set(job, message="Downloading the full video…", percent=5)
-            src = _download_sources(url, workdir, height, job, copy_mode, format_id=format_id, audio_lang=audio_lang)
+            src = _download_sources(url, workdir, height, job, copy_mode, format_id=format_id, audio_lang=audio_lang, media_mode=media_mode)
             _check_cancel(job)
             outputs = encode_all(src)
             for p in (src["video"], src["audio"]):
@@ -1033,10 +1139,13 @@ def _run_job(job: dict, url: str, clips: list[dict], codec: str, height: int, pa
                         pass
         _set(job, message="Packaging the result…", percent=98)
         if len(outputs) == 1:
-            path, name, mime = outputs[0][0], outputs[0][1], "video/mp4"
-            name = "clip.mp4"
+            if media_mode == "audio":
+                path, name, mime = outputs[0][0], "clip.m4a", "audio/mp4"
+            else:
+                path, name, mime = outputs[0][0], "clip.mp4", "video/mp4"
         else:
-            path, name, mime = workdir / "video_clips.zip", "video_clips.zip", "application/zip"
+            zname = "audio_clips.zip" if media_mode == "audio" else "video_clips.zip"
+            path, name, mime = workdir / zname, zname, "application/zip"
             with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as archive:   # mp4 is already compressed
                 archive.writestr("README.txt", f"Generated by Local Video Clipper.\nCodec: {CODECS[codec]['label']}\n")
                 for file_path, n in outputs:
@@ -1357,7 +1466,10 @@ def clip():
     format_id = raw_fmt_id if re.fullmatch(r"[A-Za-z0-9._-]+", raw_fmt_id) else None
     raw_lang = str(data.get("audio_lang") or "").strip()
     audio_lang = raw_lang if re.fullmatch(r"[A-Za-z0-9-]{2,20}", raw_lang) else None
-    threading.Thread(target=_run_job, args=(job, url, clips, codec, height, bool(data.get("partial", True)), format_id, download_only, audio_lang), daemon=True, name="clip-job").start()
+    media_mode = str(data.get("media_mode") or "both").lower().strip()
+    if media_mode not in ("both", "audio", "video"):
+        media_mode = "both"
+    threading.Thread(target=_run_job, args=(job, url, clips, codec, height, bool(data.get("partial", True)), format_id, download_only, audio_lang, media_mode), daemon=True, name="clip-job").start()
     response = jsonify(job=job_id)
     response.status_code = 202
     return response
