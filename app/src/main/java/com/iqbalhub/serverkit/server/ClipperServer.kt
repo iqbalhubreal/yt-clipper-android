@@ -32,6 +32,9 @@ object ClipperServer {
     val url: String get() = "http://127.0.0.1:$boundPort/"
     val isRunning: Boolean get() = httpServer != null && boundPort > 0
 
+    /** Notified whenever the server starts or stops (including from the notification). */
+    @Volatile var onStateChanged: ((running: Boolean, port: Int) -> Unit)? = null
+
     fun ensureStarted(context: Context): Int = synchronized(lock) {
         httpServer?.let { return boundPort }
         val appContext = context.applicationContext
@@ -54,6 +57,7 @@ object ClipperServer {
                 boundPort = server.listeningPort
                 ServerService.onStopAll = { stop(appContext) }
                 ServerService.update(appContext, "Running locally on port $boundPort")
+                onStateChanged?.invoke(true, boundPort)
                 return boundPort
             } catch (e: IOException) {
                 lastErr = e
@@ -76,6 +80,7 @@ object ClipperServer {
             }
         }
         ServerService.stop(context.applicationContext)
+        onStateChanged?.invoke(false, 0)
     }
 
     private class ClipperHttpServer(
