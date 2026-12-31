@@ -591,6 +591,18 @@
         <p class="hint" id="modeHint"></p>
       </div>
 
+      <div class="field">
+        <label>
+          <span>Output</span>
+        </label>
+        <div class="segmented" role="group" aria-label="Output type">
+          <button type="button" class="seg-btn media-btn active" data-media="both">Both</button>
+          <button type="button" class="seg-btn media-btn" data-media="audio">Audio only</button>
+          <button type="button" class="seg-btn media-btn" data-media="video">Video only</button>
+        </div>
+        <p class="hint" id="mediaHint"></p>
+      </div>
+
       <div id="qualityWrap" class="field quality-wrap" hidden>
         <label>
           <span>Resolution</span>
@@ -741,11 +753,14 @@ const cancelBtn = document.getElementById('cancelBtn');
 const syncSelect = document.getElementById('avsync');
 const syncLabel = document.getElementById('syncLabel');
 const modeHint = document.getElementById('modeHint');
-const segBtns = [...document.querySelectorAll('.seg-btn')];
+const mediaHint = document.getElementById('mediaHint');
+const segBtns = [...document.querySelectorAll('.seg-btn[data-mode]')];
+const mediaBtns = [...document.querySelectorAll('.media-btn')];
 
 const STORE = 'ytclipper.form.v1';
 let chosenLabelHeight = '';
 let downloadMode = 'partial';
+let mediaMode = 'both';
 let avSync = '0';
 let probed = null;
 let currentJob = null;
@@ -802,6 +817,7 @@ function saveForm() {
     clips: document.getElementById('clips').value,
     labelHeight: chosenLabelHeight,
     mode: downloadMode,
+    mediaMode: mediaMode,
     avsync: avSync,
     langOn: document.getElementById('langOn').checked,
     trOn: document.getElementById('trOn').checked,
@@ -822,10 +838,25 @@ function updateModeUI() {
     modeHint.textContent = 'Downloads the entire video as MP4 without cutting or typing timestamps.';
   }
   if (!button.disabled) {
+    const label = isFullOnly
+      ? (mediaMode === 'audio' ? 'Download full audio' : mediaMode === 'video' ? 'Download full video (no audio)' : 'Download full video')
+      : (mediaMode === 'audio' ? 'Extract audio clips (M4A)' : mediaMode === 'video' ? 'Extract video only (H.265)' : 'Extract clips (H.265)');
     button.innerHTML = isFullOnly
-      ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg> Download full video'
-      : '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg> Extract clips (H.265)';
+      ? `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg> ${label}`
+      : `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg> ${label}`;
   }
+}
+
+function updateMediaUI() {
+  mediaBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.media === mediaMode));
+  if (mediaMode === 'audio') {
+    mediaHint.textContent = 'Saves audio only as M4A (AAC).';
+  } else if (mediaMode === 'video') {
+    mediaHint.textContent = 'Saves video only with no audio track.';
+  } else {
+    mediaHint.textContent = 'Saves video and audio together.';
+  }
+  updateModeUI();
 }
 
 function updateSyncLabel() {
@@ -839,6 +870,7 @@ function updateSyncLabel() {
   if (typeof o.clips === 'string') document.getElementById('clips').value = o.clips;
   if (typeof o.labelHeight === 'string') chosenLabelHeight = o.labelHeight;
   if (['partial', 'full', 'download_only'].includes(o.mode)) downloadMode = o.mode;
+  if (['both', 'audio', 'video'].includes(o.mediaMode)) mediaMode = o.mediaMode;
   if (typeof o.avsync === 'string') avSync = o.avsync;
 
   ['langOn', 'trOn'].forEach(id => {
@@ -863,13 +895,18 @@ function updateSyncLabel() {
     saveForm();
   });
 
-  updateModeUI();
+  updateMediaUI();
   segBtns.forEach(btn => btn.addEventListener('click', () => {
     const prev = downloadMode;
     downloadMode = btn.dataset.mode;
     updateModeUI();
     saveForm();
     if (probed && (prev === 'download_only') !== (downloadMode === 'download_only')) { resetCheck(); } else if (probed) { renderQuality(probed); }
+  }));
+  mediaBtns.forEach(btn => btn.addEventListener('click', () => {
+    mediaMode = btn.dataset.media;
+    updateMediaUI();
+    saveForm();
   }));
 
   ['url', 'clips'].forEach(id => {
@@ -1167,6 +1204,7 @@ form.addEventListener('submit', async (event) => {
     expected_bytes: isPartial ? opt.total_bytes : 0,
     partial: isPartial,
     download_only: isFullOnly,
+    media_mode: mediaMode,
     audio_offset: Number(avSync),
     audio_lang: document.getElementById('langOn').checked ? document.getElementById('lang').value : '',
   };
