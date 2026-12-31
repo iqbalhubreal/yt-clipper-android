@@ -147,6 +147,17 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        ClipperServer.onStateChanged = { running, port ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (running) {
+                    updateBarState(running = true, port = port)
+                } else {
+                    showStoppedUi()
+                }
+            }
+        }
+
         requestNotificationPermissionIfNeeded()
         // Auto-start server when the app opens.
         if (ClipperServer.isRunning) {
@@ -154,6 +165,16 @@ class MainActivity : AppCompatActivity() {
             webView.loadUrl(ClipperServer.url)
         } else {
             startClipper()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!ClipperServer.isRunning && barStatus.text != "Stopped" && barStatus.text != "Starting…" && actionBtn.text != "Retry") {
+            showStoppedUi()
+        } else if (ClipperServer.isRunning && barStatus.text == "Stopped") {
+            updateBarState(running = true, port = ClipperServer.port)
+            webView.loadUrl(ClipperServer.url)
         }
     }
 
@@ -454,19 +475,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showStoppedUi() {
+        webView.loadUrl("about:blank")
+        updateBarState(running = false)
+        statusOverlay.visibility = View.VISIBLE
+        statusSpinner.visibility = View.GONE
+        statusTitle.text = "Server stopped"
+        statusSub.text = "Tap Start to turn YT Clipper back on."
+        actionBtn.text = "Start server"
+        actionBtn.visibility = View.VISIBLE
+    }
+
     private fun stopClipper() {
         scope.launch {
             withContext(Dispatchers.IO) {
                 ClipperServer.stop(applicationContext)
             }
-            webView.loadUrl("about:blank")
-            updateBarState(running = false)
-            statusOverlay.visibility = View.VISIBLE
-            statusSpinner.visibility = View.GONE
-            statusTitle.text = "Server stopped"
-            statusSub.text = "Tap Start to turn YT Clipper back on."
-            actionBtn.text = "Start server"
-            actionBtn.visibility = View.VISIBLE
+            showStoppedUi()
         }
     }
 
@@ -510,6 +535,7 @@ class MainActivity : AppCompatActivity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        ClipperServer.onStateChanged = null
         unregisterReceiver(downloadReceiver)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
